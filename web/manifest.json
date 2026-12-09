@@ -1,0 +1,35 @@
+{
+    "name": "静阁阅读",
+    "short_name": "静阁阅读",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#F6F2E8",
+    "theme_color": "#3D6B57",
+    "description": "静心阅读，智慧随行。以流式阅读为核心的轻量阅读应用。",
+    "orientation": "any",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}
