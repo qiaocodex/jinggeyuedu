@@ -50,3 +50,15 @@ app.*.map.json
 # 本地构建产物与交付安装包（通过 GitHub Releases 分发）
 /delivery/
 /.trae/attachments/
+
+# 本地敏感配置（禁止提交）
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pfx
+android/key.properties
+google-services.json
+GoogleService-Info.plist
