@@ -15,6 +15,12 @@
   - 语音朗读、书签摘要、字数统计剔除图片标记。
 - 注意：旧版本导入的 EPUB 只保存了文本，需删除后重新导入。
 
+### v1.3.11 多端产物补充
+
+- 补齐 iOS 工程 `ios/`，与 Android / Windows / Web 共用同一套 Flutter 代码；iOS 需在 macOS + Xcode 构建。
+- 发布 Windows（`*-windows-x64.zip`）与 Web（`*-web.zip`）构建产物到 GitHub Releases。
+- README 增加平台支持与下载说明。
+
 ## v1.3.10
 
 **问题：翻页到章节最后一页后点击屏幕无法进入下一章；右下角夜间按钮与阅读主题重复；阅读页上下空白过多**

@@ -41,7 +41,7 @@
 | 持久化 | Hive CE（JSON 字符串 Box，封面 / 插图使用二进制 Box） |
 | 解析 | `archive`（ZIP）、`xml`（OPF / nav / ncx） |
 | 网络 | `http` / WebDAV、可配置超时与失败降级 |
-| 平台 | Android（主要）、Windows、Web |
+| 平台 | Android、Windows、Web；iOS 提供工程（需 macOS 构建） |
 
 ---
 
@@ -51,20 +51,43 @@
 # 安装依赖
 flutter pub get
 
-# 运行（Android 设备 / 模拟器）
+# 运行（自动选择已连接设备）
 flutter run
 
 # 静态检查与测试
 flutter analyze
 flutter test
 
-# 构建 Android Release
+# Android
 flutter build apk --release
+
+# Windows
+flutter build windows --release
+
+# Web
+flutter build web --release
 ```
 
-产物路径：`build/app/outputs/flutter-apk/app-release.apk`。
+构建产物：
+
+- Android：`build/app/outputs/flutter-apk/app-release.apk`
+- Windows：`build/windows/x64/runner/Release/`
+- Web：`build/web/`
+
+iOS 工程位于 `ios/`，需在 macOS + Xcode 环境下构建（Windows 无法构建 iOS）。
 
 ---
+
+## 平台支持与下载
+
+| 平台 | 状态 | 获取方式 |
+| --- | --- | --- |
+| Android | 完整支持 | [Releases](https://github.com/qiaocodex/jinggeyuedu/releases) 下载 `*.apk` |
+| Windows | 完整支持 | Releases 下载 `*-windows-x64.zip`，解压后运行 `jinggeyuedu.exe` |
+| Web | 支持（TTS 除外） | Releases 下载 `*-web.zip`，用 HTTP 服务托管 `build/web` |
+| iOS | 提供工程，未构建 | 仓库内 `ios/`，需 macOS + Xcode 编译 |
+
+所有版本的安装包与阶段说明统一放在 [Releases](https://github.com/qiaocodex/jinggeyuedu/releases) 页面。
 
 ## 版本与已解决的问题
 
