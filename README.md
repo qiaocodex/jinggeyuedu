@@ -2,18 +2,39 @@
 
 > 本地优先的 Flutter 阅读器：本地 / 云盘 / 书源三种书源，支持流式阅读、翻页阅读、高亮笔记、语音朗读与 EPUB 图文排版。
 
-静阁阅读（仓库名：`jinggeyuedu`）是一个用 Flutter 编写的阅读应用，核心数据全部保存在本地（Hive CE），无自建后端。当前主要交付平台为 Android，同时保留 Windows / Web 工程能力。
+静阁阅读是一个用 Flutter 编写的阅读应用。书籍、章节、进度、书签、高亮与笔记全部保存在本机（Hive CE），没有账号、没有登录、没有自建后端。当前主要交付 Android，同时支持 Windows / Web；iOS 工程已保留，需在 macOS 上构建。
 
----
+## 为什么没有账号和云端书架？
 
-## 功能特性
+个人阅读器的核心是「打开就能读」。注册、登录、同步书架这些步骤，对只想安静看书的场景反而是负担；而阅读记录又是很私人的数据，没必要上传到别人的服务器。
+
+所以静阁阅读做了三个取舍：
+
+- **打开即读**：不注册、不联网也能导入本地 TXT / EPUB。
+- **内容来源自己决定**：本地文件、坚果云等 WebDAV 云盘、非 JS 规则书源，三种入口并存。
+- **数据留在本机**：所有阅读数据存在本地 Hive；只有打开 WebDAV、执行书源搜索 / 验证、使用在线翻译时才会联网。
+
+## 工作原理
+
+```text
+本地 TXT / EPUB ─┐
+WebDAV 云盘 ─────┼─→ 解析（编码识别 / nav·ncx 目录 / 书源规则）
+书源搜索 ────────┘            ↓
+                        按章切分与懒加载
+                              ↓
+                Hive CE 本地存储（书籍 / 章节 / 进度 / 笔记）
+                              ↓
+              阅读器渲染（上下滚动 / 左右翻页 / TTS 朗读）
+```
+
+## 功能一览
 
 ### 阅读
 
 - **本地导入**：TXT / EPUB，自动识别 UTF-8 / GBK 编码，自动切分章节。
-- **EPUB 还原**：读取 EPUB3 `nav` 与 EPUB2 `toc.ncx` 目录作为真实章节标题；解析内嵌封面；正文插图按原位置排版（滚动与翻页模式均支持）。
-- **云盘书库（WebDAV）**：填写坚果云等 WebDAV 账号后可浏览目录；TXT 按章 Range 流式读取，EPUB 下载后本地解析。
-- **书源搜索**：支持非 JS 规则书源的搜索、详情、目录、正文抓取；支持 Legado JSON 书源原样导入；正文按章懒加载，入架不卡顿。
+- **EPUB 还原**：读取 EPUB3 `nav` 与 EPUB2 `toc.ncx` 目录作为真实章节标题；解析内嵌封面；正文插图按原位置排版，滚动与翻页模式都支持。
+- **云盘书库（WebDAV）**：填写坚果云等 WebDAV 账号后浏览目录；TXT 按章 Range 流式读取，EPUB 下载后本地解析。
+- **书源搜索**：支持非 JS 规则书源的搜索、详情、目录、正文抓取；支持 Legado JSON 书源原样导入；正文按章懒加载，上千章入架不卡顿。
 - **翻页阅读**：`PageView` + 自研分页测量，左右点击翻页，章节末页继续点击自动进入下一章；也支持上下滚动模式。
 - **阅读设置**：4 套主题、字号 / 行距 / 字距 / 页边距、首行缩进、日夜模式。
 
@@ -27,101 +48,59 @@
 
 - 分类导航、猜你喜欢、热门榜单、编辑精选、新书速递。
 - 本地搜索 + 多书源聚合搜索，按「书名 + 作者」去重合并，失败源友好降级。
-- 阅读统计、书签、成就系统、模拟云同步（本地快照）。
+- 阅读统计、书签、成就系统、本地快照式云同步。
 - 全部书籍、章节、进度、书签、高亮、笔记、生词、设置保存在本地 Hive。
 
----
+## 下载与安装
 
-## 技术栈
+所有安装包都在 [Releases](https://github.com/qiaocodex/jinggeyuedu/releases) 页面，当前最新为 **v1.3.11**：
 
-| 项 | 说明 |
-| --- | --- |
-| 框架 | Flutter 3.50 / Dart 3.14 |
-| 状态管理 | Provider（`AppState` 单一状态中枢） |
-| 持久化 | Hive CE（JSON 字符串 Box，封面 / 插图使用二进制 Box） |
-| 解析 | `archive`（ZIP）、`xml`（OPF / nav / ncx） |
-| 网络 | `http` / WebDAV、可配置超时与失败降级 |
-| 平台 | Android、Windows、Web；iOS 提供工程（需 macOS 构建） |
+| 平台 | 产物 | 安装方式 |
+| --- | --- | --- |
+| Android | `jinggeyuedu-1.3.11-epub-images.apk` | 传到手机直接安装（需允许安装未知来源应用） |
+| Windows | `jinggeyuedu-1.3.11-windows-x64.zip` | 解压后运行 `jinggeyuedu.exe` |
+| Web | `jinggeyuedu-1.3.11-web.zip` | 解压后用任意静态 HTTP 服务托管（TTS 除外） |
+| iOS | 源码 `ios/` | 需 macOS + Xcode 自行编译 |
 
----
+Releases 里也保留了 1.0 / 1.1 / 1.2 各阶段的历史包。
 
-## 快速开始
+## 从源码运行
+
+要求 Flutter 3.50 stable（Dart ^3.14）。
 
 ```bash
-# 安装依赖
+# 1. 安装依赖
 flutter pub get
 
-# 运行（自动选择已连接设备）
+# 2. 运行（自动选择已连接设备）
 flutter run
 
-# 静态检查与测试
+# 3. 静态检查与测试
 flutter analyze
 flutter test
 
-# Android
-flutter build apk --release
-
-# Windows
-flutter build windows --release
-
-# Web
-flutter build web --release
+# 4. 按平台构建
+flutter build apk --release          # Android → build/app/outputs/flutter-apk/app-release.apk
+flutter build windows --release      # Windows → build/windows/x64/runner/Release/
+flutter build web --release          # Web     → build/web/
 ```
-
-构建产物：
-
-- Android：`build/app/outputs/flutter-apk/app-release.apk`
-- Windows：`build/windows/x64/runner/Release/`
-- Web：`build/web/`
 
 iOS 工程位于 `ios/`，需在 macOS + Xcode 环境下构建（Windows 无法构建 iOS）。
 
----
+## 书源与云盘怎么填
 
-## 平台支持与下载
+**WebDAV（坚果云等）**：在「云盘书库」里填服务地址、账号和应用密码。坚果云需在官网「安全设置」里生成应用密码，不要直接填登录密码。TXT 支持按章 Range 流式读取，EPUB 会先下载再解析。
 
-| 平台 | 状态 | 获取方式 |
+**书源**：支持非 JS 规则的 Legado 书源，可整份 JSON 原样导入。含 JS 规则的源会在导入时明确提示不可用。搜索失败时优先看书源页的诊断信息，能区分超时、地址错误与解析失败。
+
+## 平台支持
+
+| 平台 | 状态 | 说明 |
 | --- | --- | --- |
-| Android | 完整支持 | [Releases](https://github.com/qiaocodex/jinggeyuedu/releases) 下载 `*.apk` |
-| Windows | 完整支持 | Releases 下载 `*-windows-x64.zip`，解压后运行 `jinggeyuedu.exe` |
-| Web | 支持（TTS 除外） | Releases 下载 `*-web.zip`，用 HTTP 服务托管 `build/web` |
-| iOS | 提供工程，未构建 | 仓库内 `ios/`，需 macOS + Xcode 编译 |
-
-所有版本的安装包与阶段说明统一放在 [Releases](https://github.com/qiaocodex/jinggeyuedu/releases) 页面。
-
-## 版本与已解决的问题
-
-> 每个大版本只保留该分支最新的子版本。完整记录见 [CHANGELOG.md](CHANGELOG.md)。
-
-### 1.3 分支（当前主线，最新 v1.3.11）
-
-| 版本 | 解决的问题 |
-| --- | --- |
-| 1.3.1 | 书源验证通过但搜索无结果：修正书源地址规范化与搜索请求判断。 |
-| 1.3.2 | 搜索结果混入 `{"code":200,...}`、`{{book.book_name}}` 等模板垃圾；过滤占位符与配置 JSON。 |
-| 1.3.3 | 书源只能逐个删除：新增批量删除。 |
-| 1.3.4 | 误删全部书源后无法恢复：新增「恢复内置书源」。 |
-| 1.3.5 | 书源“假搜索”排查：补充请求诊断信息，定位超时 / 解析失败。 |
-| 1.3.6 | 网络异常缺少可读提示：增加网络诊断输出。 |
-| 1.3.7 | 上千章书源入架卡住：目录先入架，正文按章懒加载并缓存。 |
-| 1.3.8 | 阅读器缺少基本体验：新增翻页阅读、阅读主题、日夜模式、排版设置。 |
-| 1.3.9 | 本地 EPUB 封面不显示：解析内嵌封面并持久化到二进制 Box，书架渲染封面。 |
-| 1.3.10 | 翻页末页点屏幕无法进入下一章；夜间按钮与阅读主题重复；阅读页上下空白过多。 |
-| 1.3.11 | 插图版 EPUB 章节识别失败且图片不显示：改用 nav / ncx 目录识别章节，合并 spine 兜底；解析并渲染正文插图，图片按宽高比参与分页，朗读 / 书签 / 字数统计剔除图片标记。 |
-
-### 1.2 阶段
-
-非 JS 书源引擎与 Legado JSON 书源导入：搜索、详情、目录、正文抓取，按章懒加载。
-
-### 1.1 阶段
-
-云盘书库（WebDAV）：账号配置、目录浏览、TXT 按章流式读取、EPUB 下载解析入架。
-
-### 1.0（第二阶段基线）
-
-本地导入、流式阅读、阅读设置、进度书签、高亮笔记、成就、推荐、聚合搜索、TTS、词典与生词本。
-
----
+| Android | 完整支持 | 主要交付平台，含 TTS 与全部阅读功能 |
+| Windows | 完整支持 | 桌面端阅读、导入、WebDAV、书源搜索 |
+| Web | 支持（TTS 除外） | 浏览器托管，朗读功能友好降级 |
+| iOS | 提供工程，未构建 | 需 macOS + Xcode，功能与 Android 对齐 |
 
 ## 项目结构
 
@@ -145,15 +124,25 @@ lib/
 test/                          # 单元测试
 ```
 
----
+## 常见问题
+
+| 现象 | 原因 / 解决 |
+| --- | --- |
+| 书源验证通过但搜索无结果 | 检查书源地址与网络超时；书源页有请求诊断信息。1.3.1 起已修正地址规范化与搜索请求判断，先升级到最新版 |
+| 搜索结果里混入 `{"code":200}`、`{{book.book_name}}` | 模板占位符与配置 JSON 已过滤（1.3.2），升级即可 |
+| 上千章的书入架卡住 | 1.3.7 起目录先入架、正文按章懒加载并缓存，不会一次性抓全文 |
+| 翻页模式末页点屏幕进不了下一章 | 1.3.10 已修复；仍异常请确认版本 |
+| 插图版 EPUB 章节错乱或图片不显示 | 1.3.11 改用 nav / ncx 识别章节并解析插图；旧版本导入的书需删除后重新导入 |
+| 导入的书源不能搜索 | 含 JS 规则的 Legado 书源暂不支持，导入时会提示 |
+| PDF 打不开 | 暂不支持 PDF |
+| Web 端没有朗读声音 | Web 端不支持 TTS，功能已友好降级 |
+| 「云同步」不是多设备实时同步 | 当前是本地快照模拟，不是联网实时同步 |
 
 ## 数据与隐私
 
 - 书籍、章节、进度、书签、高亮、笔记、生词、封面、插图均保存在本地 Hive。
 - 无账号、无登录、无自建后端。
 - 仅在以下操作联网：WebDAV 云盘、聚合搜索 / 书源验证、在线翻译。
-
----
 
 ## 已知限制
 
@@ -163,7 +152,9 @@ test/                          # 单元测试
 - Web 端不支持 TTS（友好降级）。
 - 旧版本导入的 EPUB 未保存插图数据，需删除后重新导入。
 
----
+## 版本与更新
+
+当前版本 **v1.3.11**，完整版本记录见 [CHANGELOG.md](CHANGELOG.md)，历史阶段包见 [Releases](https://github.com/qiaocodex/jinggeyuedu/releases)。
 
 ## License
 
