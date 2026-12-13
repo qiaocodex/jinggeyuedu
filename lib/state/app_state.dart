@@ -40,8 +40,8 @@ class SourceImportSummary {
 
 class AppState extends ChangeNotifier {
   AppState._(this._storage)
-      : _sourceService = BookSourceService(),
-        _cloudService = CloudSyncService(_storage);
+    : _sourceService = BookSourceService(),
+      _cloudService = CloudSyncService(_storage);
 
   final AppStorage _storage;
   final BookSourceService _sourceService;
@@ -102,6 +102,8 @@ class AppState extends ChangeNotifier {
     }
     await state._migrateSourceCompatibility();
     await state._ensureCuratedSources();
+    await state._repairCuratedSources();
+    await state._pruneLegacyDefaultSources();
     state._lastSyncedAt = storage.readLastSyncedAt();
     state._covers.addAll(storage.readAllCovers());
     await state._seedFirstRun();
@@ -153,13 +155,61 @@ class AppState extends ChangeNotifier {
     await _storage.writeMeta('curated_sources_v2', '1');
   }
 
+  /// 旧版本可能残留同站点的普通 HTTP 书源（没有规则），会导致「缺少
+  /// {keyword} 占位符」而无法搜索。这里统一切换成内置规则源。
+  Future<void> _repairCuratedSources() async {
+    var changed = false;
+    for (final curated in buildCuratedSources()) {
+      final host = Uri.tryParse(curated.url)?.host;
+      final matches = <BookSource>[];
+      _sources.removeWhere((source) {
+        final sameId = source.id == curated.id;
+        final sameHost =
+            host != null &&
+            host.isNotEmpty &&
+            Uri.tryParse(source.url)?.host == host;
+        if (sameId || sameHost) {
+          matches.add(source);
+          return true;
+        }
+        return false;
+      });
+      if (matches.isEmpty) continue;
+      final enabled = matches.any((source) => source.enabled);
+      BookSource? valid;
+      for (final source in matches) {
+        if (legadoRuleSourceOf(source) != null) {
+          valid = source;
+          break;
+        }
+      }
+      // 同站的普通 HTTP 源没有规则，直接替换为内置规则源。
+      _sources.add((valid ?? curated).copyWith(enabled: enabled));
+      changed = true;
+    }
+    if (changed) await _storage.writeSources(_sources);
+  }
+
+  /// 只保留内置笔趣阁365：清理旧版本自动补种的公共书源与示例源。
+  Future<void> _pruneLegacyDefaultSources() async {
+    if (_storage.readMeta('default_sources_v3') == '1') return;
+    const legacyIds = <String>{
+      'source-builtin-sample',
+      'source-open-library',
+      'source-gutenberg',
+    };
+    final before = _sources.length;
+    _sources.removeWhere((source) => legacyIds.contains(source.id));
+    if (_sources.length != before) await _storage.writeSources(_sources);
+    await _storage.writeMeta('default_sources_v3', '1');
+  }
+
   /// 重新添加被删除的内置可读书源（不影响其它书源），返回新增数量。
   Future<int> restoreBuiltinSources() async {
     var added = 0;
     for (final source in buildCuratedSources()) {
       final exists = _sources.any(
-        (item) =>
-            item.id == source.id || _sameSourceHost(item.url, source.url),
+        (item) => item.id == source.id || _sameSourceHost(item.url, source.url),
       );
       if (!exists) {
         _sources.add(source);
@@ -246,8 +296,9 @@ class AppState extends ChangeNotifier {
   int get enabledSourceCount =>
       _sources.where((source) => source.enabled).length;
 
-  int get availableSourceCount =>
-      _sources.where((source) => source.status == SourceStatus.available).length;
+  int get availableSourceCount => _sources
+      .where((source) => source.status == SourceStatus.available)
+      .length;
 
   int get startedBookCount => _books.where((book) => book.progress > 0).length;
 
@@ -272,15 +323,15 @@ class AppState extends ChangeNotifier {
   int get totalAchievementCount => kAchievements.length;
 
   AchievementContext get achievementContext => AchievementContext(
-        stats: _stats,
-        bookCount: _books.length,
-        finishedBookCount: finishedBookCount,
-        bookmarkCount: _bookmarks.length,
-        highlightCount: _highlights.length,
-        sourceCount: _sources.length,
-        searchCount: _searchHistory.length,
-        vocabCount: _vocab.length,
-      );
+    stats: _stats,
+    bookCount: _books.length,
+    finishedBookCount: finishedBookCount,
+    bookmarkCount: _bookmarks.length,
+    highlightCount: _highlights.length,
+    sourceCount: _sources.length,
+    searchCount: _searchHistory.length,
+    vocabCount: _vocab.length,
+  );
 
   bool isValidatingSource(String id) => _validatingSources.contains(id);
 
@@ -392,8 +443,7 @@ class AppState extends ChangeNotifier {
     final book = Book(
       id: id,
       title: parsed.title.trim().isEmpty ? '未命名书籍' : parsed.title.trim(),
-      author:
-          parsed.author.trim().isEmpty ? '未知作者' : parsed.author.trim(),
+      author: parsed.author.trim().isEmpty ? '未知作者' : parsed.author.trim(),
       format: parsed.format,
       totalChapters: parsed.chapters.length,
       charCount: parsed.chapters.fold<int>(
@@ -653,8 +703,7 @@ class AppState extends ChangeNotifier {
         chapterIndex: chapterIndex,
         chapterTitle: chapterTitle,
         fraction: fraction.clamp(0.0, 1.0).toDouble(),
-        excerpt:
-            trimmed.length > 80 ? '${trimmed.substring(0, 80)}…' : trimmed,
+        excerpt: trimmed.length > 80 ? '${trimmed.substring(0, 80)}…' : trimmed,
         createdAt: now,
         updatedAt: now,
       ),
@@ -713,10 +762,7 @@ class AppState extends ChangeNotifier {
     return highlight;
   }
 
-  Future<void> updateHighlightNote(
-    String highlightId,
-    String note,
-  ) async {
+  Future<void> updateHighlightNote(String highlightId, String note) async {
     final index = _highlights.indexWhere((h) => h.id == highlightId);
     if (index < 0) return;
     _highlights[index] = _highlights[index].copyWith(
@@ -727,10 +773,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updateHighlightColor(
-    String highlightId,
-    String color,
-  ) async {
+  Future<void> updateHighlightColor(String highlightId, String color) async {
     final index = _highlights.indexWhere((h) => h.id == highlightId);
     if (index < 0) return;
     _highlights[index] = _highlights[index].copyWith(
@@ -756,8 +799,7 @@ class AppState extends ChangeNotifier {
   Future<String?> translate(String text) => _dictionary.translate(text);
 
   /// 某词是否已在生词本中（用于「已加入」状态展示）。
-  bool isWordInVocab(String word) =>
-      _vocab.any((v) => v.word == word.trim());
+  bool isWordInVocab(String word) => _vocab.any((v) => v.word == word.trim());
 
   // ==================== 生词本 ====================
 
@@ -934,10 +976,7 @@ class AppState extends ChangeNotifier {
   Future<SourceValidationResult> validateSource(String sourceId) async {
     final index = _sources.indexWhere((source) => source.id == sourceId);
     if (index < 0) {
-      return const SourceValidationResult(
-        ok: false,
-        message: '书源不存在',
-      );
+      return const SourceValidationResult(ok: false, message: '书源不存在');
     }
     if (_validatingSources.contains(sourceId)) {
       return const SourceValidationResult(ok: false, message: '正在验证中');
@@ -954,8 +993,7 @@ class AppState extends ChangeNotifier {
         url: source.url,
         type: source.type,
         enabled: source.enabled,
-        status:
-            result.ok ? SourceStatus.available : SourceStatus.failed,
+        status: result.ok ? SourceStatus.available : SourceStatus.failed,
         rating: source.rating,
         latencyMs: result.latencyMs,
         checkedAt: now,
@@ -1003,13 +1041,8 @@ class AppState extends ChangeNotifier {
         errors.add('第 ${i + 1} 项不是有效的书源对象');
         continue;
       }
-      final map = item.map(
-        (key, value) => MapEntry(key.toString(), value),
-      );
-      final name = (map['name'] ??
-              map['bookSourceName'] ??
-              map['title'] ??
-              '')
+      final map = item.map((key, value) => MapEntry(key.toString(), value));
+      final name = (map['name'] ?? map['bookSourceName'] ?? map['title'] ?? '')
           .toString()
           .trim();
       final baseUrl = (map['bookSourceUrl'] ?? '').toString().trim();
@@ -1019,15 +1052,16 @@ class AppState extends ChangeNotifier {
           ? searchUrlRaw.substring(0, searchUrlRaw.indexOf(',{'))
           : searchUrlRaw;
       final urlSource = map['url']?.toString().trim() ?? '';
-      final isLegado = map['ruleSearch'] is Map ||
+      final isLegado =
+          map['ruleSearch'] is Map ||
           map['ruleToc'] is Map ||
           map['ruleContent'] is Map ||
           (searchUrlRaw.isNotEmpty && !searchUrlRaw.startsWith('http'));
       final rawUrl = urlSource.isNotEmpty
           ? urlSource
           : searchDisplay.isNotEmpty
-              ? searchDisplay
-              : baseUrl;
+          ? searchDisplay
+          : baseUrl;
       // 规则源的展示地址保留 {{key}} 等模板，避免被 URI 规范化转义。
       final url = isLegado
           ? _legadoDisplayUrl(rawUrl, baseUrl)
@@ -1036,9 +1070,7 @@ class AppState extends ChangeNotifier {
         errors.add('第 ${i + 1} 项缺少 name 或 url');
         continue;
       }
-      if (_sources.any(
-        (source) => source.name == name && source.url == url,
-      )) {
+      if (_sources.any((source) => source.name == name && source.url == url)) {
         skipped++;
         continue;
       }
@@ -1046,8 +1078,8 @@ class AppState extends ChangeNotifier {
       final type = isLegado
           ? BookSourceType.legado
           : typeName == 'local' || url.startsWith('local://')
-              ? BookSourceType.local
-              : BookSourceType.http;
+          ? BookSourceType.local
+          : BookSourceType.http;
       final ratingValue = map['rating'];
       final rating = ratingValue is num
           ? ratingValue.toDouble().clamp(0.0, 5.0).toDouble()
@@ -1099,11 +1131,7 @@ class AppState extends ChangeNotifier {
       await _storage.writeSources(_sources);
       notifyListeners();
     }
-    return SourceImportSummary(
-      added: added,
-      skipped: skipped,
-      errors: errors,
-    );
+    return SourceImportSummary(added: added, skipped: skipped, errors: errors);
   }
 
   // ==================== 搜索历史 ====================
@@ -1149,8 +1177,10 @@ class AppState extends ChangeNotifier {
       return const AggregatedSearchResult(items: [], sourceErrors: []);
     }
     final enabled = _sources.where((source) => source.enabled).toList();
-    final sources =
-        enabled.isNotEmpty ? enabled : List<BookSource>.from(_sources);
+    if (enabled.isEmpty) {
+      return const AggregatedSearchResult(items: []);
+    }
+    final sources = enabled;
     final results = await Future.wait(
       sources.map((source) => _sourceService.search(source, trimmed)),
     );
@@ -1164,22 +1194,36 @@ class AppState extends ChangeNotifier {
       }
     }
     final merged = dedupAndMergeSearchResults(allItems);
-    // 可加入书架的条目优先展示，避免无效元数据排在真实书籍前面。
-    int rank(SearchResultItem item) {
-      if (item.hasContent) return 0;
-      if (item.detailUrl != null && item.detailUrl!.isNotEmpty) return 1;
-      return 2;
-    }
-
-    final ordered = merged.asMap().entries.toList()
-      ..sort((a, b) {
-        final diff = rank(a.value).compareTo(rank(b.value));
-        return diff != 0 ? diff : a.key.compareTo(b.key);
-      });
     return AggregatedSearchResult(
-      items: ordered.map((entry) => entry.value).toList(),
+      items: orderSearchResultsByRelevance(merged, trimmed),
       sourceErrors: errors,
     );
+  }
+
+  final Map<String, String> _coverUrlCache = <String, String>{};
+
+  /// 搜索结果封面：书源搜索页通常没有图片，按需从书籍详情页解析一次。
+  Future<String?> fetchCoverUrlFor(SearchResultItem item) async {
+    final detailUrl = item.detailUrl;
+    if (detailUrl == null || detailUrl.isEmpty) return item.coverUrl;
+    final cached = _coverUrlCache[detailUrl];
+    if (cached != null) return cached;
+    for (final sourceId in item.sourceIds) {
+      BookSource? matched;
+      for (final source in _sources) {
+        if (source.id == sourceId) {
+          matched = source;
+          break;
+        }
+      }
+      if (matched == null || !matched.isLegado) continue;
+      final url = await _sourceService.fetchCoverUrl(matched, detailUrl);
+      if (url != null && url.isNotEmpty) {
+        _coverUrlCache[detailUrl] = url;
+        return url;
+      }
+    }
+    return item.coverUrl;
   }
 
   /// 把聚合搜索结果加入书架：内置示例源直接取回样章，
@@ -1236,14 +1280,21 @@ class AppState extends ChangeNotifier {
       }),
     );
     final now = DateTime.now();
+    final coverUrl =
+        item.coverUrl ?? await _sourceService.fetchCoverUrl(matched, detailUrl);
+    Uint8List? coverBytes;
+    if (coverUrl != null && coverUrl.isNotEmpty) {
+      coverBytes = await _sourceService.downloadCover(
+        coverUrl,
+        referer: matched.url,
+      );
+    }
     final book = Book(
       id: id,
       title: outline.title.trim().isEmpty
           ? (item.title.trim().isEmpty ? '未命名书籍' : item.title.trim())
           : outline.title.trim(),
-      author: outline.author.trim().isEmpty
-          ? '未知作者'
-          : outline.author.trim(),
+      author: outline.author.trim().isEmpty ? '未知作者' : outline.author.trim(),
       format: BookFormat.txt,
       totalChapters: outline.chapters.length,
       charCount: outline.chapters.length * 2500,
@@ -1254,6 +1305,10 @@ class AppState extends ChangeNotifier {
     );
     _books.add(book);
     await _storage.writeBooks(_books);
+    if (coverBytes != null) {
+      await _storage.writeCover(id, coverBytes);
+      _covers[id] = coverBytes;
+    }
     notifyListeners();
     unawaited(checkAchievements());
     return book;
@@ -1319,8 +1374,7 @@ class AppState extends ChangeNotifier {
     }
     final title = _baseName(name);
     final dot = name.lastIndexOf('.');
-    final extension =
-        dot >= 0 ? name.substring(dot + 1).toLowerCase() : '';
+    final extension = dot >= 0 ? name.substring(dot + 1).toLowerCase() : '';
 
     if (extension == 'epub') {
       onProgress?.call(0.02);
@@ -1402,8 +1456,8 @@ class AppState extends ChangeNotifier {
     final dir = path.endsWith('/')
         ? path
         : path.contains('/')
-            ? path.substring(0, path.lastIndexOf('/') + 1)
-            : '/';
+        ? path.substring(0, path.lastIndexOf('/') + 1)
+        : '/';
     return '$origin$dir$value';
   }
 
@@ -1461,8 +1515,7 @@ class AppState extends ChangeNotifier {
     for (var i = 0; i < _books.length; i++) {
       final progress = result.books[_books[i].id];
       if (progress == null) continue;
-      if (force ||
-          progress.updatedAt.isAfter(_books[i].progressUpdatedAt)) {
+      if (force || progress.updatedAt.isAfter(_books[i].progressUpdatedAt)) {
         _books[i] = _books[i].copyWith(
           chapterIndex: progress.chapterIndex,
           chapterFraction: progress.chapterFraction,

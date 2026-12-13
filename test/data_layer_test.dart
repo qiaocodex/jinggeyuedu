@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:jinggeyuedu/data/models/achievement.dart';
 import 'package:jinggeyuedu/data/models/highlight.dart';
+import 'package:jinggeyuedu/data/models/reader_settings.dart';
 import 'package:jinggeyuedu/data/models/reading_stats.dart';
 import 'package:jinggeyuedu/data/models/vocab_entry.dart';
 import 'package:jinggeyuedu/data/services/app_storage.dart';
@@ -51,6 +52,25 @@ void main() {
       );
       expect(h.fractionOf(100), closeTo(0.25, 0.0001));
       expect(h.fractionOf(0), 0);
+    });
+  });
+
+  group('阅读设置模型', () {
+    test('翻页效果可持久化并正确还原', () {
+      final settings = ReaderSettings.defaults().copyWith(
+        layout: ReaderLayout.page,
+        pageTurn: PageTurnEffect.simulation,
+      );
+      final back = ReaderSettings.fromJson(settings.toJson());
+      expect(back.layout, ReaderLayout.page);
+      expect(back.pageTurn, PageTurnEffect.simulation);
+      expect(back.fontSize, settings.fontSize);
+      expect(back.lineHeight, settings.lineHeight);
+    });
+
+    test('旧数据缺少 pageTurn 时回退到平移', () {
+      final json = ReaderSettings.defaults().toJson()..remove('pageTurn');
+      expect(ReaderSettings.fromJson(json).pageTurn, PageTurnEffect.slide);
     });
   });
 

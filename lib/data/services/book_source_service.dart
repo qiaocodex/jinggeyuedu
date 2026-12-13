@@ -41,6 +41,35 @@ class SourceSearchResult {
 class BookSourceService {
   final LegadoEngine _legadoEngine = LegadoEngine();
 
+  /// 从书籍详情页解析封面地址（仅规则书源支持）。
+  Future<String?> fetchCoverUrl(BookSource source, String detailUrl) async {
+    if (!source.isLegado) return null;
+    final rule = legadoRuleSourceOf(source);
+    if (rule == null) return null;
+    return _legadoEngine.fetchCoverUrl(rule, detailUrl);
+  }
+
+  /// 下载封面图片（部分站点校验 Referer）。
+  Future<Uint8List?> downloadCover(String url, {String? referer}) async {
+    try {
+      final headers = <String, String>{
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+            '(KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+        if (referer != null && referer.isNotEmpty) 'Referer': referer,
+      };
+      final response = await http
+          .get(Uri.parse(url), headers: headers)
+          .timeout(const Duration(seconds: 25));
+      if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+        return null;
+      }
+      return response.bodyBytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<SourceValidationResult> validate(BookSource source) async {
     final stopwatch = Stopwatch()..start();
 
@@ -101,13 +130,15 @@ class BookSourceService {
     }
 
     try {
-      final response = await http.get(
-        uri,
-        headers: const {
-          'User-Agent': 'Mozilla/5.0 (compatible; JinggeReader/1.0)',
-          'Accept': 'text/html,application/json;q=0.9,*/*;q=0.8',
-        },
-      ).timeout(const Duration(seconds: 8));
+      final response = await http
+          .get(
+            uri,
+            headers: const {
+              'User-Agent': 'Mozilla/5.0 (compatible; JinggeReader/1.0)',
+              'Accept': 'text/html,application/json;q=0.9,*/*;q=0.8',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
       stopwatch.stop();
       if (response.statusCode >= 200 && response.statusCode < 400) {
         return SourceValidationResult(
@@ -145,10 +176,7 @@ class BookSourceService {
   }
 
   /// 搜索单源。内置源走本地匹配，网络源走 HTTP 解析；任何异常都转为 error。
-  Future<SourceSearchResult> search(
-    BookSource source,
-    String keyword,
-  ) async {
+  Future<SourceSearchResult> search(BookSource source, String keyword) async {
     final trimmed = keyword.trim();
     try {
       if (source.type == BookSourceType.local) {
@@ -160,10 +188,7 @@ class BookSourceService {
       if (source.isLegado) {
         final ruleSource = legadoRuleSourceOf(source);
         if (ruleSource == null) {
-          return SourceSearchResult(
-            source: source,
-            error: '书源规则解析失败，请重新导入',
-          );
+          return SourceSearchResult(source: source, error: '书源规则解析失败，请重新导入');
         }
         final outcome = await _legadoEngine.search(ruleSource, trimmed);
         return SourceSearchResult(
@@ -249,7 +274,8 @@ class BookSourceService {
       final head = body.trimLeft();
       final looksJson = head.startsWith('{') || head.startsWith('[');
       if (looksJson &&
-          (head.contains('"bookSourceName"') || head.contains('"ruleSearch"'))) {
+          (head.contains('"bookSourceName"') ||
+              head.contains('"ruleSearch"'))) {
         return SourceSearchResult(
           source: source,
           error: '该地址返回的是书源配置 JSON，不是搜索接口，请整体导入书源而不是当作搜索地址',
@@ -274,10 +300,7 @@ class BookSourceService {
       }
       return SourceSearchResult(source: source, items: items);
     } on TimeoutException {
-      return SourceSearchResult(
-        source: source,
-        error: '请求超时，请检查网络或更换书源',
-      );
+      return SourceSearchResult(source: source, error: '请求超时，请检查网络或更换书源');
     } catch (error) {
       return SourceSearchResult(
         source: source,
@@ -385,11 +408,12 @@ List<SearchResultItem> parseGenericJson(String body, BookSource source) {
     final result = <SearchResultItem>[];
     for (final entry in list) {
       if (entry is! Map) continue;
-      final title = (entry['title'] ??
-              entry['name'] ??
-              entry['bookname'] ??
-              entry['book_name'])
-          ?.toString();
+      final title =
+          (entry['title'] ??
+                  entry['name'] ??
+                  entry['bookname'] ??
+                  entry['book_name'])
+              ?.toString();
       if (title == null || !isPlausibleBookTitle(title)) continue;
       result.add(
         SearchResultItem(
@@ -423,44 +447,26 @@ String pickSearchAuthor(Map<dynamic, dynamic> map) {
   return '未知作者';
 }
 
-List<BookSource> buildDefaultSources() {
+/// 内置示例源（本地样章，不参与默认书源列表，供测试与示例库使用）。
+BookSource buildSampleSource() {
   final now = DateTime.now();
-  return [
-    BookSource(
-      id: 'source-builtin-sample',
-      name: '静阁内置示例书源',
-      url: 'local://jingge/sample?q={keyword}',
-      type: BookSourceType.local,
-      enabled: true,
-      status: SourceStatus.available,
-      rating: 4.9,
-      latencyMs: 26,
-      checkedAt: now,
-      message: '内置样章，无需网络',
-      updatedAt: now,
-    ),
-    BookSource(
-      id: 'source-open-library',
-      name: 'Open Library 公共书源',
-      url: 'https://openlibrary.org/search.json?q={keyword}',
-      type: BookSourceType.http,
-      enabled: true,
-      status: SourceStatus.unverified,
-      rating: 4.5,
-      updatedAt: now,
-    ),
-    BookSource(
-      id: 'source-gutenberg',
-      name: '古登堡计划（Gutenberg）',
-      url: 'https://www.gutenberg.org/ebooks/search/?query={keyword}',
-      type: BookSourceType.http,
-      enabled: false,
-      status: SourceStatus.unverified,
-      rating: 4.2,
-      updatedAt: now,
-    ),
-    ...buildCuratedSources(),
-  ];
+  return BookSource(
+    id: 'source-builtin-sample',
+    name: '静阁内置示例书源',
+    url: 'local://jingge/sample?q={keyword}',
+    type: BookSourceType.local,
+    enabled: true,
+    status: SourceStatus.available,
+    rating: 4.9,
+    latencyMs: 26,
+    checkedAt: now,
+    message: '内置样章，无需网络',
+    updatedAt: now,
+  );
+}
+
+List<BookSource> buildDefaultSources() {
+  return buildCuratedSources();
 }
 
 /// 内置的非 JS 规则书源：规则已按站点实际 HTML 校验，可直接搜索并抓取整本。
@@ -473,10 +479,8 @@ List<BookSource> buildCuratedSources() {
     'bookSourceGroup': '内置可读',
     'bookSourceType': 0,
     'enabled': true,
-    'searchUrl':
-        '/s.php,{"method":"POST","body":"s={{key}}&type=articlename"}',
-    'header':
-        '{"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36","Referer":"https://www.biquge365.net/"}',
+    'searchUrl': '/s.php,{"method":"POST","body":"s={{key}}&type=articlename"}',
+    'header': '{"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36","Referer":"https://www.biquge365.net/"}',
     'ruleSearch': {
       'bookList': 'class.search@tag.li',
       'name': 'class.name@tag.a@text',

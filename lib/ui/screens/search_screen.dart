@@ -30,6 +30,9 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _aggLoading = false;
   int _searchGen = 0;
 
+  /// 详情页补抓到的封面（key 为去重键），用于搜索结果即时显示。
+  final Map<String, String> _coverUrls = <String, String>{};
+
   static const _suggestions = ['静阁夜读', '山海拾遗', '随笔', '志怪', '阅读'];
 
   @override
@@ -76,18 +79,19 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _runAggregatedSearch() async {
     // 代际号：快速连搜时丢弃过期结果，避免慢请求覆盖新查询的展示。
     final gen = ++_searchGen;
+    _coverUrls.clear();
     setState(() {
       _aggLoading = true;
       _aggResult = null;
     });
     try {
-      final result =
-          await context.read<AppState>().aggregatedSearch(_query);
+      final result = await context.read<AppState>().aggregatedSearch(_query);
       if (gen != _searchGen || !mounted) return;
       setState(() {
         _aggResult = result;
         _aggLoading = false;
       });
+      unawaited(_loadResultCovers(result, gen));
     } catch (error) {
       if (gen != _searchGen || !mounted) return;
       setState(() {
@@ -97,6 +101,33 @@ class _SearchScreenState extends State<SearchScreen> {
           sourceErrors: ['搜索出错：$error'],
         );
       });
+    }
+  }
+
+  /// 搜索结果页通常没有封面图，逐批从详情页补抓，边抓边刷新。
+  Future<void> _loadResultCovers(AggregatedSearchResult result, int gen) async {
+    final state = context.read<AppState>();
+    final targets = result.items
+        .where((item) => item.coverUrl == null || item.coverUrl!.isEmpty)
+        .where((item) => (item.detailUrl ?? '').isNotEmpty)
+        .take(12)
+        .toList();
+    for (var start = 0; start < targets.length; start += 3) {
+      if (!mounted || gen != _searchGen) return;
+      final batch = targets.skip(start).take(3).toList();
+      final urls = await Future.wait(
+        batch.map((item) => state.fetchCoverUrlFor(item)),
+      );
+      var updated = false;
+      for (var i = 0; i < batch.length; i++) {
+        final url = urls[i];
+        if (url == null || url.isEmpty) continue;
+        if (_coverUrls[batch[i].dedupKey] != url) {
+          _coverUrls[batch[i].dedupKey] = url;
+          updated = true;
+        }
+      }
+      if (updated && mounted) setState(() {});
     }
   }
 
@@ -117,9 +148,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   child: CircularProgressIndicator(strokeWidth: 2.4),
                 ),
                 SizedBox(width: 16),
-                Expanded(
-                  child: Text('正在获取书籍目录，正文会在阅读时按章加载…'),
-                ),
+                Expanded(child: Text('正在获取书籍目录，正文会在阅读时按章加载…')),
               ],
             ),
           ),
@@ -147,10 +176,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _findFullText(SearchResultItem item) {
-    showAppSnack(
-      context,
-      '已用「${item.title}」重新搜索全网，寻找可加入的正文',
-    );
+    showAppSnack(context, '已用「${item.title}」重新搜索全网，寻找可加入的正文');
     _submit(item.title);
   }
 
@@ -261,8 +287,8 @@ class _SearchScreenState extends State<SearchScreen> {
                   child: queryEmpty
                       ? _buildIdle(context, state)
                       : _aggregate
-                          ? _buildAggregateResults(context, state)
-                          : _buildLocalResults(context, results),
+                      ? _buildAggregateResults(context, state)
+                      : _buildLocalResults(context, results),
                 ),
               ],
             ),
@@ -333,10 +359,7 @@ class _SearchScreenState extends State<SearchScreen> {
             action: TextButton.icon(
               onPressed: () => state.clearSearchHistory(),
               icon: const Icon(Icons.delete_sweep_outlined, size: 15),
-              label: const Text(
-                '清空',
-                style: TextStyle(fontSize: 11.5),
-              ),
+              label: const Text('清空', style: TextStyle(fontSize: 11.5)),
             ),
           ),
           Wrap(
@@ -432,11 +455,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   ],
                 ),
               ),
-              const Icon(
-                Icons.chevron_right,
-                size: 20,
-                color: AppColors.muted,
-              ),
+              const Icon(Icons.chevron_right, size: 20, color: AppColors.muted),
             ],
           ),
         ),
@@ -449,7 +468,8 @@ class _SearchScreenState extends State<SearchScreen> {
       return EmptyState(
         icon: Icons.search_off,
         title: '没有找到相关书籍',
-        description: '本地书库暂无「$_query」的匹配结果。\n'
+        description:
+            '本地书库暂无「$_query」的匹配结果。\n'
             '可以切换到「全网」聚合搜索，或导入一本本地书籍。',
         actions: [
           OutlinedButton.icon(
@@ -529,8 +549,7 @@ class _SearchScreenState extends State<SearchScreen> {
     final errors = result.sourceErrors;
     // 失败源较多时合并展示，避免整屏都是警示条；JS 规则源单独汇总。
     final jsCount = errors.where((e) => e.contains('JavaScript')).length;
-    final otherErrors =
-        errors.where((e) => !e.contains('JavaScript')).toList();
+    final otherErrors = errors.where((e) => !e.contains('JavaScript')).toList();
     final shownErrors = <String>[
       ...otherErrors.take(3),
       if (jsCount > 0) '$jsCount 个书源因包含 JavaScript 规则暂不可用',
@@ -595,9 +614,7 @@ class _SearchScreenState extends State<SearchScreen> {
       decoration: BoxDecoration(
         color: AppColors.accent.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: AppColors.accent.withValues(alpha: 0.25),
-        ),
+        border: Border.all(color: AppColors.accent.withValues(alpha: 0.25)),
       ),
       child: Row(
         children: [
@@ -708,11 +725,12 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _resultCover(SearchResultItem item) {
-    if (item.coverUrl != null) {
+    final url = _coverUrls[item.dedupKey] ?? item.coverUrl;
+    if (url != null && url.isNotEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(8),
         child: Image.network(
-          item.coverUrl!,
+          url,
           width: 54,
           height: 74,
           fit: BoxFit.cover,

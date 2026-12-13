@@ -14,6 +14,7 @@ import '../../data/models/bookmark.dart';
 import '../../data/models/highlight.dart';
 import '../../data/models/reader_settings.dart';
 import '../../data/services/book_import_service.dart';
+import '../../data/services/offline_tts_service.dart';
 import '../../data/services/tts_service.dart';
 import '../../state/app_state.dart';
 import '../widgets/common.dart';
@@ -64,6 +65,19 @@ class _ReaderScreenState extends State<ReaderScreen>
   Offset? _tapDownPosition;
   DateTime? _tapDownAt;
 
+  // 仿真翻页：当前滚动进度与方向（1 向前，-1 向后）
+  final ValueNotifier<double> _pagePosition = ValueNotifier<double>(0);
+  int _pageDirection = 1;
+
+  // 目录面板：固定行高便于快速定位，滚动条支持拖拽。
+  static const double _tocItemExtent = 48;
+  final ScrollController _tocScrollController = ScrollController();
+  final TextEditingController _tocQueryController = TextEditingController();
+  bool _tocDescending = false;
+  String _tocQuery = '';
+  bool _tocInitialJumpDone = false;
+  bool _ttsVoiceWarned = false;
+
   // TTS 语音朗读
   final TtsService _tts = TtsService();
   bool _ttsReady = false;
@@ -82,6 +96,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     _restoreFraction = book.chapterFraction;
     _bookmarked = _app.isBookmarked(book.id, _chapterIndex);
     _scrollController.addListener(_onScroll);
+    _pageController.addListener(_onPageScroll);
     _stopwatch.start();
     _statsTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       _flushReadingTime();
@@ -92,6 +107,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     _tts.isAvailable.addListener(_onTtsStateChange);
     _tts.status.addListener(_onTtsStateChange);
     _tts.currentIndex.addListener(_onTtsIndexChange);
+    _tts.error.addListener(_onTtsError);
     unawaited(_initTts());
   }
 
@@ -104,10 +120,59 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (mounted) setState(() {});
   }
 
+  void _onTtsError() {
+    final message = _tts.error.value;
+    if (message == null || !mounted) return;
+    _tts.error.value = null;
+    _showMessage(message);
+  }
+
   void _onTtsIndexChange() {
     if (!mounted) return;
     setState(() {});
     _autoScrollToCurrentSentence();
+    _followTtsPage();
+  }
+
+  /// 翻页模式下跟随朗读句子自动翻页。
+  void _followTtsPage() {
+    if (_app.settings.layout != ReaderLayout.page) return;
+    if (_pages.isEmpty || _tts.status.value != TtsStatus.speaking) return;
+    final idx = _tts.currentIndex.value;
+    if (idx < 0 || idx >= _ttsRuns.length) return;
+    final target = _pageIndexForOffset(_ttsRuns[idx].start);
+    if (target == null || target == _pageIndex) return;
+    setState(() => _pageIndex = target);
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        target,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  int? _pageIndexForOffset(int offset) {
+    for (var i = 0; i < _pages.length; i++) {
+      final segments = _pages[i].segments;
+      if (segments.isEmpty) continue;
+      if (offset >= segments.first.start && offset < segments.last.end) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  void _onPageScroll() {
+    if (!_pageController.hasClients) return;
+    if (!_pageController.position.haveDimensions) return;
+    final page = _pageController.page ?? _pageIndex.toDouble();
+    if (page > _pagePosition.value + 0.0001) {
+      _pageDirection = 1;
+    } else if (page < _pagePosition.value - 0.0001) {
+      _pageDirection = -1;
+    }
+    _pagePosition.value = page;
   }
 
   void _autoScrollToCurrentSentence() {
@@ -173,24 +238,26 @@ class _ReaderScreenState extends State<ReaderScreen>
       unawaited(_loadFullChapter(book.id, index, epoch));
       return;
     }
-    _subscription = _app.streamChapter(book.id, index).listen(
-      (chunk) {
-        if (!mounted) return;
-        setState(() => _content += chunk);
-        unawaited(_ensureImages());
-      },
-      onDone: () {
-        if (!mounted) return;
-        setState(() => _streaming = false);
-        unawaited(_ensureImages());
-        _afterStreamLoaded();
-      },
-      onError: (Object error) {
-        if (!mounted) return;
-        setState(() => _streaming = false);
-        _showMessage('章节加载失败：$error');
-      },
-    );
+    _subscription = _app
+        .streamChapter(book.id, index)
+        .listen(
+          (chunk) {
+            if (!mounted) return;
+            setState(() => _content += chunk);
+            unawaited(_ensureImages());
+          },
+          onDone: () {
+            if (!mounted) return;
+            setState(() => _streaming = false);
+            unawaited(_ensureImages());
+            _afterStreamLoaded();
+          },
+          onError: (Object error) {
+            if (!mounted) return;
+            setState(() => _streaming = false);
+            _showMessage('章节加载失败：$error');
+          },
+        );
   }
 
   /// 翻页模式需要整章全文先算好分页，因此跳过流式逐块渲染。
@@ -233,8 +300,9 @@ class _ReaderScreenState extends State<ReaderScreen>
     final book = _book;
     if (book == null || !_content.contains('[[img:')) return;
     final pending = <String>[];
-    for (final match
-        in BookImportService.imageMarkerPattern.allMatches(_content)) {
+    for (final match in BookImportService.imageMarkerPattern.allMatches(
+      _content,
+    )) {
       final id = match.group(1)!;
       if (_chapterImages.containsKey(id) || _imageLoading.contains(id)) {
         continue;
@@ -257,8 +325,9 @@ class _ReaderScreenState extends State<ReaderScreen>
     setState(() => _chapterImages.addAll(loaded));
   }
 
-  static final RegExp _imageMarkerLine =
-      RegExp(r'^\[\[img:([^:\]]+):(\d+):(\d+)\]\]$');
+  static final RegExp _imageMarkerLine = RegExp(
+    r'^\[\[img:([^:\]]+):(\d+):(\d+)\]\]$',
+  );
 
   /// 整段恰好是一条插图标记时返回 (id, 宽, 高)，否则返回 null。
   static (String, int, int)? _markerOf(String text) {
@@ -312,11 +381,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (height != null) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
-        child: SizedBox(
-          height: height,
-          width: double.infinity,
-          child: image,
-        ),
+        child: SizedBox(height: height, width: double.infinity, child: image),
       );
     }
     final ratio = imgWidth > 0 && imgHeight > 0
@@ -365,8 +430,8 @@ class _ReaderScreenState extends State<ReaderScreen>
   void _updateProgress() {
     final book = _book;
     if (book == null) return;
-    final value = (_chapterIndex + _scrollFraction) /
-        math.max(book.totalChapters, 1);
+    final value =
+        (_chapterIndex + _scrollFraction) / math.max(book.totalChapters, 1);
     _progress.value = value.clamp(0.0, 1.0);
   }
 
@@ -403,8 +468,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   void _jumpToFraction(double fraction) {
     if (_app.settings.layout == ReaderLayout.page) {
       if (_pages.isEmpty) return;
-      final target =
-          (fraction.clamp(0.0, 1.0) * (_pages.length - 1)).round();
+      final target = (fraction.clamp(0.0, 1.0) * (_pages.length - 1)).round();
       _pageIndex = target;
       if (_pageController.hasClients) {
         _pageController.jumpToPage(target);
@@ -468,6 +532,10 @@ class _ReaderScreenState extends State<ReaderScreen>
     final palette = paletteFor(_app.settings.theme);
     final book = _book;
     if (book == null) return;
+    _tocDescending = false;
+    _tocQuery = '';
+    _tocInitialJumpDone = false;
+    _tocQueryController.clear();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -476,115 +544,281 @@ class _ReaderScreenState extends State<ReaderScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (sheetContext) {
-        return SizedBox(
-          height: MediaQuery.of(sheetContext).size.height * 0.74,
-          child: SafeArea(
-            top: false,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
-                  child: Row(
-                    children: [
-                      Text(
-                        '目录',
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: palette.text,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '共 ${book.totalChapters} 章',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: palette.secondary,
-                        ),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: () {
-                          Navigator.of(sheetContext).pop();
-                          _openBookmarks();
-                        },
-                        icon: const Icon(Icons.bookmarks_outlined, size: 16),
-                        label: Text(
-                          '书签 ${_app.bookmarksFor(book.id).length}',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        style: TextButton.styleFrom(
-                          foregroundColor: palette.accent,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Divider(height: 1, color: palette.divider),
-                Expanded(
-                  child: _titles.isEmpty
-                      ? Center(
-                          child: Text(
-                            '目录加载中…',
-                            style: TextStyle(color: palette.secondary),
+        return StatefulBuilder(
+          builder: (sheetContext, setSheetState) {
+            final keyword = _tocQuery.trim().toLowerCase();
+            final indices = <int>[
+              for (var i = 0; i < _titles.length; i++)
+                if (keyword.isEmpty ||
+                    _titles[i].toLowerCase().contains(keyword) ||
+                    '${i + 1}' == keyword)
+                  i,
+            ];
+            final ordered = _tocDescending
+                ? indices.reversed.toList(growable: false)
+                : indices;
+            // 首次打开且未搜索时，自动定位到当前阅读章节。
+            if (!_tocInitialJumpDone && keyword.isEmpty && _titles.isNotEmpty) {
+              _tocInitialJumpDone = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!_tocScrollController.hasClients) return;
+                final position = _tocDescending
+                    ? _titles.length - 1 - _chapterIndex
+                    : _chapterIndex;
+                final target = (position * _tocItemExtent).clamp(
+                  0.0,
+                  _tocScrollController.position.maxScrollExtent,
+                );
+                _tocScrollController.jumpTo(target);
+              });
+            }
+            return SizedBox(
+              height: MediaQuery.of(sheetContext).size.height * 0.74,
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                      child: Row(
+                        children: [
+                          Text(
+                            '目录',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              color: palette.text,
+                            ),
                           ),
-                        )
-                      : ListView.builder(
-                          itemCount: _titles.length,
-                          itemBuilder: (context, index) {
-                            final selected = index == _chapterIndex;
-                            return ListTile(
-                              dense: true,
-                              selected: selected,
-                              selectedTileColor:
-                                  palette.accent.withValues(alpha: 0.1),
-                              leading: SizedBox(
-                                width: 28,
-                                child: Text(
-                                  '${index + 1}',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: selected
-                                        ? palette.accent
-                                        : palette.secondary,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              '共 ${book.totalChapters} 章',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: palette.secondary,
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          TextButton.icon(
+                            onPressed: () => setSheetState(
+                              () => _tocDescending = !_tocDescending,
+                            ),
+                            icon: Icon(
+                              _tocDescending
+                                  ? Icons.arrow_downward
+                                  : Icons.arrow_upward,
+                              size: 16,
+                            ),
+                            label: Text(
+                              _tocDescending ? '倒序' : '正序',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            style: TextButton.styleFrom(
+                              foregroundColor: palette.secondary,
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () {
+                              Navigator.of(sheetContext).pop();
+                              _openBookmarks();
+                            },
+                            icon: const Icon(
+                              Icons.bookmarks_outlined,
+                              size: 16,
+                            ),
+                            label: Text(
+                              '书签 ${_app.bookmarksFor(book.id).length}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            style: TextButton.styleFrom(
+                              foregroundColor: palette.accent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: TextField(
+                        controller: _tocQueryController,
+                        onChanged: (value) =>
+                            setSheetState(() => _tocQuery = value),
+                        textInputAction: TextInputAction.search,
+                        style: TextStyle(fontSize: 13, color: palette.text),
+                        cursorColor: palette.accent,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: '搜索章节标题，或输入章节序号',
+                          hintStyle: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.secondary,
+                          ),
+                          prefixIcon: Icon(
+                            Icons.search,
+                            size: 18,
+                            color: palette.secondary,
+                          ),
+                          suffixIcon: keyword.isEmpty
+                              ? null
+                              : IconButton(
+                                  icon: Icon(
+                                    Icons.close,
+                                    size: 16,
+                                    color: palette.secondary,
                                   ),
+                                  onPressed: () {
+                                    _tocQueryController.clear();
+                                    setSheetState(() => _tocQuery = '');
+                                  },
                                 ),
-                              ),
-                              title: Text(
-                                _titles[index],
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  color: selected
-                                      ? palette.accent
-                                      : palette.text,
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                              trailing: selected
-                                  ? Text(
-                                      '正在阅读',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: palette.accent,
-                                      ),
-                                    )
-                                  : null,
-                              onTap: () {
-                                Navigator.of(sheetContext).pop();
-                                _goToChapter(index);
-                              },
-                            );
-                          },
+                          filled: true,
+                          fillColor: palette.background,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 10,
+                            horizontal: 12,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: palette.divider),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: palette.divider),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: palette.accent),
+                          ),
                         ),
+                      ),
+                    ),
+                    Divider(height: 1, color: palette.divider),
+                    Expanded(
+                      child: _titles.isEmpty
+                          ? Center(
+                              child: Text(
+                                '目录加载中…',
+                                style: TextStyle(color: palette.secondary),
+                              ),
+                            )
+                          : ordered.isEmpty
+                          ? Center(
+                              child: Text(
+                                '没有匹配的章节',
+                                style: TextStyle(color: palette.secondary),
+                              ),
+                            )
+                          : LayoutBuilder(
+                              builder: (context, constraints) {
+                                void dragTo(double dy) {
+                                  if (!_tocScrollController.hasClients) return;
+                                  final max = _tocScrollController
+                                      .position
+                                      .maxScrollExtent;
+                                  if (max <= 0) return;
+                                  final ratio = (dy / constraints.maxHeight)
+                                      .clamp(0.0, 1.0);
+                                  _tocScrollController.jumpTo(max * ratio);
+                                }
+
+                                return Stack(
+                                  children: [
+                                    Scrollbar(
+                                      controller: _tocScrollController,
+                                      thumbVisibility: true,
+                                      interactive: true,
+                                      thickness: 8,
+                                      radius: const Radius.circular(4),
+                                      child: ListView.builder(
+                                        controller: _tocScrollController,
+                                        padding: const EdgeInsets.only(
+                                          right: 28,
+                                        ),
+                                        itemExtent: _tocItemExtent,
+                                        itemCount: ordered.length,
+                                        itemBuilder: (context, position) {
+                                          final chapterIndex =
+                                              ordered[position];
+                                          final selected =
+                                              chapterIndex == _chapterIndex;
+                                          return ListTile(
+                                            dense: true,
+                                            selected: selected,
+                                            selectedTileColor: palette.accent
+                                                .withValues(alpha: 0.1),
+                                            leading: SizedBox(
+                                              width: 32,
+                                              child: Text(
+                                                '${chapterIndex + 1}',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: selected
+                                                      ? palette.accent
+                                                      : palette.secondary,
+                                                ),
+                                              ),
+                                            ),
+                                            title: Text(
+                                              _titles[chapterIndex],
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 13.5,
+                                                color: selected
+                                                    ? palette.accent
+                                                    : palette.text,
+                                                fontWeight: selected
+                                                    ? FontWeight.w600
+                                                    : FontWeight.w400,
+                                              ),
+                                            ),
+                                            trailing: selected
+                                                ? Text(
+                                                    '正在阅读',
+                                                    style: TextStyle(
+                                                      fontSize: 10,
+                                                      color: palette.accent,
+                                                    ),
+                                                  )
+                                                : null,
+                                            onTap: () {
+                                              Navigator.of(sheetContext).pop();
+                                              _goToChapter(chapterIndex);
+                                            },
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                    // 右侧加宽滑动区：比滚动条更宽，便于手指拖动定位。
+                                    Positioned(
+                                      top: 0,
+                                      right: 0,
+                                      bottom: 0,
+                                      width: 30,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onVerticalDragStart: (details) =>
+                                            dragTo(details.localPosition.dy),
+                                        onVerticalDragUpdate: (details) =>
+                                            dragTo(details.localPosition.dy),
+                                        child: const SizedBox.expand(),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
@@ -743,8 +977,11 @@ class _ReaderScreenState extends State<ReaderScreen>
             IconButton(
               tooltip: '写笔记',
               onPressed: _openNoteForSelection,
-              icon: Icon(Icons.sticky_note_2_outlined,
-                  size: 18, color: palette.text),
+              icon: Icon(
+                Icons.sticky_note_2_outlined,
+                size: 18,
+                color: palette.text,
+              ),
             ),
             IconButton(
               tooltip: '复制',
@@ -755,8 +992,11 @@ class _ReaderScreenState extends State<ReaderScreen>
             IconButton(
               tooltip: '查词',
               onPressed: _lookupSelection,
-              icon: Icon(Icons.menu_book_outlined,
-                  size: 18, color: palette.text),
+              icon: Icon(
+                Icons.menu_book_outlined,
+                size: 18,
+                color: palette.text,
+              ),
             ),
             IconButton(
               tooltip: '翻译',
@@ -1047,9 +1287,11 @@ class _ReaderScreenState extends State<ReaderScreen>
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       IconButton(
-                                        icon: Icon(Icons.edit_outlined,
-                                            size: 17,
-                                            color: palette.secondary),
+                                        icon: Icon(
+                                          Icons.edit_outlined,
+                                          size: 17,
+                                          color: palette.secondary,
+                                        ),
                                         tooltip: '编辑笔记',
                                         onPressed: () {
                                           _showNoteEditor(
@@ -1057,16 +1299,20 @@ class _ReaderScreenState extends State<ReaderScreen>
                                             title: '编辑笔记',
                                             onSave: (note) async {
                                               await _app.updateHighlightNote(
-                                                  h.id, note);
+                                                h.id,
+                                                note,
+                                              );
                                               setSheetState(() {});
                                             },
                                           );
                                         },
                                       ),
                                       IconButton(
-                                        icon: Icon(Icons.delete_outline,
-                                            size: 17,
-                                            color: palette.secondary),
+                                        icon: Icon(
+                                          Icons.delete_outline,
+                                          size: 17,
+                                          color: palette.secondary,
+                                        ),
                                         tooltip: '删除',
                                         onPressed: () async {
                                           await _app.deleteHighlight(h.id);
@@ -1123,8 +1369,8 @@ class _ReaderScreenState extends State<ReaderScreen>
       _showMessage('当前平台暂不支持语音朗读');
       return;
     }
-    if (!_ttsReady || !_tts.isAvailable.value) {
-      _showMessage('语音朗读暂不可用');
+    if (!_ttsReady) {
+      _showMessage('语音引擎正在初始化，请稍后再试');
       return;
     }
     if (_streaming) {
@@ -1133,12 +1379,32 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
     switch (_tts.status.value) {
       case TtsStatus.idle:
-        await _startTts();
+        if (!await _ensureVoiceThenStart()) return;
       case TtsStatus.speaking:
         unawaited(_tts.pause());
       case TtsStatus.paused:
         unawaited(_tts.resume());
     }
+  }
+
+  /// 朗读前确认有可用声音：离线语音包 > 系统中文语音 > 引导下载。
+  Future<bool> _ensureVoiceThenStart() async {
+    if (_tts.offlineReady) {
+      await _startTts();
+      return true;
+    }
+    final systemUsable =
+        _tts.isAvailable.value && !_tts.chineseVoiceMissing.value;
+    if (!systemUsable) {
+      if (_tts.offline.phase.value == OfflineTtsPhase.checking) {
+        _showMessage('离线语音正在加载，请稍后再试');
+        return false;
+      }
+      final ready = await _ensureOfflineVoice();
+      if (!ready || !mounted) return false;
+    }
+    await _startTts();
+    return true;
   }
 
   Future<void> _startTts() async {
@@ -1153,7 +1419,185 @@ class _ReaderScreenState extends State<ReaderScreen>
       return;
     }
     setState(() => _ttsRuns = runs);
+    // 中文语音包缺失只提示一次；已安装内置离线语音包时无需提示。
+    if (!_tts.offlineReady &&
+        !_ttsVoiceWarned &&
+        _tts.chineseVoiceMissing.value) {
+      _ttsVoiceWarned = true;
+      _showMessage('未检测到中文语音包，朗读可能无声；可在系统设置 → 语音合成中安装中文语音');
+    }
     await _tts.speakSentences(runs.map((r) => r.text).toList());
+  }
+
+  /// 系统没有中文语音时，引导下载内置离线语音包（下载后完全离线）。
+  Future<bool> _ensureOfflineVoice() async {
+    final voice = _tts.offline.voice;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('安装离线语音包'),
+        content: Text(
+          '当前手机没有可用的中文语音。可下载内置离线语音包「${voice.name}」'
+          '（${voice.sizeLabel}），下载完成后无需联网、也不再依赖系统语音即可朗读。\n\n'
+          '优先使用国内镜像，建议在 Wi-Fi 环境下下载。'
+          '安装后可在朗读控制栏点击「发音人」更换其他语音（含粤语方言）。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('cancel'),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('pick'),
+            child: const Text('选择发音人'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop('ok'),
+            child: const Text('下载并安装'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return false;
+    if (choice == 'pick') {
+      await _openVoicePicker();
+      return _tts.offline.isReady;
+    }
+    if (choice != 'ok') return false;
+    return _downloadOfflineVoice();
+  }
+
+  /// 打开发音人选择：未下载的发音人先下载再切换。
+  Future<void> _openVoicePicker() async {
+    final engine = _tts.offline;
+    final selected = await showDialog<OfflineVoice>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('选择发音人'),
+        content: SizedBox(
+          width: 360,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 420),
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final voice in OfflineTtsEngine.voices)
+                  FutureBuilder<bool>(
+                    future: engine.isVoiceInstalled(voice.id),
+                    builder: (context, snapshot) {
+                      final installed = snapshot.data ?? false;
+                      final current = engine.voice.id == voice.id;
+                      final subtitle = installed
+                          ? '${voice.description} · 已下载'
+                          : '${voice.description} · ${voice.sizeLabel}';
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(
+                          installed
+                              ? Icons.record_voice_over
+                              : Icons.cloud_download_outlined,
+                          size: 20,
+                        ),
+                        title: Text(
+                          voice.name,
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          subtitle,
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        trailing: current
+                            ? const Icon(Icons.check, size: 18)
+                            : null,
+                        onTap: () => Navigator.of(dialogContext).pop(voice),
+                      );
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+    if (selected == null || !mounted) return;
+    if (selected.id == engine.voice.id && engine.isReady) return;
+    final installed = await engine.isVoiceInstalled(selected.id);
+    if (!mounted) return;
+    if (!installed) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('下载「${selected.name}」'),
+          content: Text(
+            '${selected.description}，约 ${selected.sizeLabel}。\n'
+            '下载完成后可完全离线朗读。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('开始下载'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    final wasActive = _tts.status.value != TtsStatus.idle;
+    final resumeIndex = _tts.currentIndex.value;
+    final runs = _ttsRuns;
+    await _tts.stop();
+    await engine.selectVoice(selected.id);
+    if (!engine.isReady) {
+      final ok = await _downloadOfflineVoice();
+      if (!ok || !mounted) return;
+    }
+    _showMessage('已切换发音人：${selected.name}');
+    if (wasActive && runs.isNotEmpty) {
+      await _tts.speakSentences(
+        runs.map((run) => run.text).toList(),
+        startIndex: resumeIndex.clamp(0, runs.length - 1),
+      );
+    }
+  }
+
+  Future<bool> _downloadOfflineVoice() async {
+    final engine = _tts.offline;
+    BuildContext? dialogContext;
+    unawaited(
+      showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) {
+          dialogContext = context;
+          return _OfflineVoiceDialog(engine: engine);
+        },
+      ),
+    );
+    var ok = false;
+    try {
+      await engine.downloadModel();
+      ok = engine.isReady;
+      if (!ok) _showMessage('离线语音包安装失败，请重试');
+    } catch (e) {
+      final detail = engine.error.value;
+      _showMessage(detail == null || detail.isEmpty ? '离线语音包安装失败：$e' : detail);
+    }
+    final ctx = dialogContext;
+    if (ctx != null && ctx.mounted) {
+      Navigator.of(ctx).pop(ok);
+    }
+    if (ok && mounted) _showMessage('离线语音包安装完成');
+    return ok;
   }
 
   Future<void> _stopTts() => _tts.stop();
@@ -1182,6 +1626,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     _tts.isAvailable.removeListener(_onTtsStateChange);
     _tts.status.removeListener(_onTtsStateChange);
     _tts.currentIndex.removeListener(_onTtsIndexChange);
+    _tts.error.removeListener(_onTtsError);
     unawaited(_tts.stop());
     final book = _book;
     if (book != null) {
@@ -1190,7 +1635,11 @@ class _ReaderScreenState extends State<ReaderScreen>
     _scrollController.removeListener(_onScroll);
     _subscription?.cancel();
     _scrollController.dispose();
+    _pageController.removeListener(_onPageScroll);
     _pageController.dispose();
+    _pagePosition.dispose();
+    _tocScrollController.dispose();
+    _tocQueryController.dispose();
     _progress.dispose();
     _tts.dispose();
     super.dispose();
@@ -1221,8 +1670,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                         behavior: HitTestBehavior.translucent,
                         onTap: () =>
                             setState(() => _chromeVisible = !_chromeVisible),
-                        child:
-                            _buildReadingArea(settings, palette, fallback),
+                        child: _buildReadingArea(settings, palette, fallback),
                       ),
               ),
               if (_streaming)
@@ -1379,10 +1827,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                     const SizedBox(width: 8),
                     Text(
                       '正在流式加载本章…',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: palette.secondary,
-                      ),
+                      style: TextStyle(fontSize: 11, color: palette.secondary),
                     ),
                   ],
                 )
@@ -1409,8 +1854,10 @@ class _ReaderScreenState extends State<ReaderScreen>
     final textScale = MediaQuery.textScalerOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final pageWidth =
-            math.min(constraints.maxWidth - horizontal * 2, 740.0);
+        final pageWidth = math.min(
+          constraints.maxWidth - horizontal * 2,
+          740.0,
+        );
         final contentHeight = math.max(
           120.0,
           constraints.maxHeight - topInset - bottomInset - 30,
@@ -1420,7 +1867,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           width: math.max(120.0, pageWidth),
           height: contentHeight,
           fallback: fallback,
-          textScale: textScale.scale(1),
+          textScaler: textScale,
         );
         if (_pageIndex >= pages.length) _pageIndex = pages.length - 1;
         return PageView.builder(
@@ -1428,7 +1875,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           itemCount: pages.length,
           onPageChanged: _onPageChanged,
           itemBuilder: (context, index) {
-            return Listener(
+            final pageWidget = Listener(
               behavior: HitTestBehavior.opaque,
               onPointerDown: _handlePointerDown,
               onPointerUp: _handlePointerUp,
@@ -1445,7 +1892,89 @@ class _ReaderScreenState extends State<ReaderScreen>
                 bottomInset,
               ),
             );
+            if (settings.pageTurn != PageTurnEffect.simulation) {
+              return pageWidget;
+            }
+            return _buildSimulatedPage(
+              index: index,
+              pageCount: pages.length,
+              viewportWidth: constraints.maxWidth,
+              backgroundColor: palette.background,
+              child: pageWidget,
+            );
           },
+        );
+      },
+    );
+  }
+
+  /// 仿真翻页：书页绕书脊（页面右侧边缘）做 3D 翻转，并叠加折痕光影。
+  ///
+  /// 只翻转「更上层」的那一页（PageView 中索引较大者），另一页保持静止，
+  /// 从而形成「书页掀起 → 露出下一页」的效果；平移量抵消 PageView 自身的
+  /// 横向滚动，使翻转围绕视口边缘发生。
+  Widget _buildSimulatedPage({
+    required int index,
+    required int pageCount,
+    required double viewportWidth,
+    required Color backgroundColor,
+    required Widget child,
+  }) {
+    // 页面本身是透明文本层，翻转时必须铺底色，否则两页文字会叠在一起。
+    final page = ColoredBox(color: backgroundColor, child: child);
+    return AnimatedBuilder(
+      animation: _pagePosition,
+      child: page,
+      builder: (context, child) {
+        final pagePosition = _pagePosition.value;
+        // 章节首尾的回弹不参与翻转，保留 PageView 自身的拖拽反馈。
+        if (pagePosition < 0 || pagePosition > pageCount - 1) return child!;
+        final rawDelta = index - pagePosition;
+        // 仅处理视口内相邻的两页，其余页保持 PageView 原始位置。
+        if (rawDelta <= -1 || rawDelta >= 1) return child!;
+        final delta = rawDelta;
+        // 向前翻：翻转正在进入的下一页（delta < 0）；
+        // 向后翻：翻转正在退出的上一页（delta > 0）。
+        final flipping = _pageDirection >= 0 ? delta < 0 : delta > 0;
+        if (!flipping) {
+          // 静止页：抵消 PageView 的滑动位移，使其固定在视口内。
+          return Transform.translate(
+            offset: Offset(-delta * viewportWidth, 0),
+            child: child,
+          );
+        }
+        final angle = delta * (math.pi / 2);
+        final matrix = Matrix4.identity()
+          ..setEntry(3, 2, 0.0016)
+          ..multiply(Matrix4.translationValues(-delta * viewportWidth, 0, 0))
+          ..multiply(Matrix4.translationValues(viewportWidth, 0, 0))
+          ..rotateY(angle)
+          ..multiply(Matrix4.translationValues(-viewportWidth, 0, 0));
+        final shade = delta.abs().clamp(0.0, 1.0);
+        return Transform(
+          transform: matrix,
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              child!,
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerRight,
+                        end: Alignment.centerLeft,
+                        colors: [
+                          Colors.black.withValues(alpha: 0.26 * shade),
+                          Colors.black.withValues(alpha: 0.02 * shade),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -1464,7 +1993,12 @@ class _ReaderScreenState extends State<ReaderScreen>
     double bottomInset,
   ) {
     return Padding(
-      padding: EdgeInsets.fromLTRB(horizontal, topInset, horizontal, bottomInset),
+      padding: EdgeInsets.fromLTRB(
+        horizontal,
+        topInset,
+        horizontal,
+        bottomInset,
+      ),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 740),
@@ -1486,7 +2020,8 @@ class _ReaderScreenState extends State<ReaderScreen>
                                   chapterHighlights: chapterHighlights,
                                   start: segment.start,
                                   end: segment.end,
-                                  indentFirstLine: settings.indentFirstLine &&
+                                  indentFirstLine:
+                                      settings.indentFirstLine &&
                                       segment.paragraphStart,
                                   imageHeight: segment.imageHeight,
                                 ),
@@ -1530,7 +2065,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     required double width,
     required double height,
     required List<String>? fallback,
-    required double textScale,
+    required TextScaler textScaler,
   }) {
     final key = [
       _chapterIndex,
@@ -1542,7 +2077,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       settings.indentFirstLine,
       width.round(),
       height.round(),
-      textScale.toStringAsFixed(2),
+      textScaler.scale(settings.fontSize).toStringAsFixed(2),
     ].join('|');
     if (key == _paginateKey) return _pages;
     _paginateKey = key;
@@ -1551,7 +2086,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       width: width,
       height: height,
       fallback: fallback,
-      textScale: textScale,
+      textScaler: textScaler,
     );
     if (_pageIndex >= _pages.length) _pageIndex = 0;
     return _pages;
@@ -1562,7 +2097,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     required double width,
     required double height,
     required List<String>? fallback,
-    required double textScale,
+    required TextScaler textScaler,
   }) {
     final textStyle = TextStyle(
       fontSize: settings.fontSize,
@@ -1577,12 +2112,19 @@ class _ReaderScreenState extends State<ReaderScreen>
         text: TextSpan(text: text, style: textStyle),
         textDirection: TextDirection.ltr,
         textAlign: TextAlign.justify,
-        textScaler: TextScaler.linear(textScale),
+        textScaler: textScaler,
       )..layout(maxWidth: width);
       final value = painter.height;
       painter.dispose();
-      return value;
+      // 向上取整：避免逐段亚像素误差累积，把最后一行挤出页面被裁掉。
+      return value.ceilToDouble();
     }
+
+    // 预留半行安全余量：测量与实际渲染的行高取整可能相差几像素，
+    // 没有余量时页面最后一行会被 ClipRect 裁成半截。
+    final lineHeightPx =
+        settings.lineHeight * textScaler.scale(settings.fontSize);
+    final pageHeight = math.max(120.0, height - lineHeightPx * 0.65);
 
     final pages = <_PageData>[];
     var current = <_PageSegment>[];
@@ -1595,7 +2137,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           _imageBlockHeight(marker.$2, marker.$3, width),
           math.max(80.0, height * 0.8),
         );
-        if (current.isNotEmpty && used + blockHeight + gap > height) {
+        if (current.isNotEmpty && used + blockHeight + gap > pageHeight) {
           pages.add(_PageData(segments: current));
           current = <_PageSegment>[];
           used = 0;
@@ -1609,7 +2151,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           ),
         );
         used += blockHeight + gap;
-        if (used >= height) {
+        if (used >= pageHeight) {
           pages.add(_PageData(segments: current));
           current = <_PageSegment>[];
           used = 0;
@@ -1619,9 +2161,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       var offset = run.start;
       var paragraphStart = true;
       while (offset < run.end) {
-        final prefix = settings.indentFirstLine ? '　　' : '';
+        final prefix = settings.indentFirstLine && paragraphStart ? '　　' : '';
         final remaining = _content.substring(offset, run.end);
-        final available = height - used;
+        final available = pageHeight - used;
         if (available < settings.fontSize * 1.25) {
           if (current.isNotEmpty) {
             pages.add(_PageData(segments: current));
@@ -1630,11 +2172,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           used = 0;
           continue;
         }
-        final fitted = _fitText(
-          '$prefix$remaining',
-          available - gap,
-          measure,
-        );
+        final fitted = _fitText('$prefix$remaining', available - gap, measure);
         if (fitted.length <= prefix.length) {
           if (current.isNotEmpty) {
             pages.add(_PageData(segments: current));
@@ -1651,7 +2189,7 @@ class _ReaderScreenState extends State<ReaderScreen>
               paragraphStart: paragraphStart,
             ),
           );
-          used = height;
+          used = pageHeight;
           offset = forcedEnd;
           paragraphStart = false;
           if (offset < run.end) {
@@ -1664,11 +2202,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         final take = fitted.length - prefix.length;
         final end = math.min(offset + take, run.end);
         current.add(
-          _PageSegment(
-            start: offset,
-            end: end,
-            paragraphStart: paragraphStart,
-          ),
+          _PageSegment(start: offset, end: end, paragraphStart: paragraphStart),
         );
         used += measure('$prefix${_content.substring(offset, end)}') + gap;
         offset = end;
@@ -1770,9 +2304,10 @@ class _ReaderScreenState extends State<ReaderScreen>
       return;
     }
     if (_pageController.hasClients) {
+      final simulation = _app.settings.pageTurn == PageTurnEffect.simulation;
       _pageController.animateToPage(
         target,
-        duration: const Duration(milliseconds: 220),
+        duration: Duration(milliseconds: simulation ? 320 : 220),
         curve: Curves.easeOut,
       );
     }
@@ -1788,11 +2323,13 @@ class _ReaderScreenState extends State<ReaderScreen>
       if (trimmed.isEmpty) continue;
       final lead = raw.indexOf(trimmed);
       if (lead < 0) continue;
-      runs.add(_ParagraphRun(
-        text: trimmed,
-        start: m.start + lead,
-        end: m.start + lead + trimmed.length,
-      ));
+      runs.add(
+        _ParagraphRun(
+          text: trimmed,
+          start: m.start + lead,
+          end: m.start + lead + trimmed.length,
+        ),
+      );
     }
     return runs;
   }
@@ -1869,9 +2406,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       }
     }
     marks.sort((a, b) => a.start.compareTo(b.start));
-    final children = <TextSpan>[
-      TextSpan(text: prefix),
-    ];
+    final children = <TextSpan>[TextSpan(text: prefix)];
     var cursor = 0;
     for (final m in marks) {
       final markStart = math.max(m.start, cursor);
@@ -1905,10 +2440,12 @@ class _ReaderScreenState extends State<ReaderScreen>
             }
             return;
           }
-          final selStart =
-              (start + selection.start - prefixLen).clamp(0, _content.length).toInt();
-          final selEnd =
-              (start + selection.end - prefixLen).clamp(0, _content.length).toInt();
+          final selStart = (start + selection.start - prefixLen)
+              .clamp(0, _content.length)
+              .toInt();
+          final selEnd = (start + selection.end - prefixLen)
+              .clamp(0, _content.length)
+              .toInt();
           if (selEnd <= selStart) return;
           setState(() {
             _activeSelection = TextSelection(
@@ -1922,7 +2459,8 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   Paint _highlightPaint(String colorKey) {
-    final base = _highlightBaseColors[colorKey] ??
+    final base =
+        _highlightBaseColors[colorKey] ??
         _highlightBaseColors[HighlightColors.yellow]!;
     return Paint()..color = base.withValues(alpha: 0.5);
   }
@@ -1978,8 +2516,9 @@ class _ReaderScreenState extends State<ReaderScreen>
           children: [
             Expanded(
               child: OutlinedButton(
-                onPressed:
-                    hasPrev ? () => _goToChapter(_chapterIndex - 1) : null,
+                onPressed: hasPrev
+                    ? () => _goToChapter(_chapterIndex - 1)
+                    : null,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: palette.text,
                   side: BorderSide(color: palette.divider),
@@ -1991,8 +2530,9 @@ class _ReaderScreenState extends State<ReaderScreen>
             const SizedBox(width: 12),
             Expanded(
               child: FilledButton(
-                onPressed:
-                    hasNext ? () => _goToChapter(_chapterIndex + 1) : null,
+                onPressed: hasNext
+                    ? () => _goToChapter(_chapterIndex + 1)
+                    : null,
                 style: FilledButton.styleFrom(
                   backgroundColor: palette.accent.withValues(alpha: 0.16),
                   foregroundColor: palette.accent,
@@ -2047,10 +2587,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                       _currentChapterTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: palette.secondary,
-                      ),
+                      style: TextStyle(fontSize: 10, color: palette.secondary),
                     ),
                   ],
                 ),
@@ -2067,11 +2604,7 @@ class _ReaderScreenState extends State<ReaderScreen>
               IconButton(
                 tooltip: '我的笔记',
                 onPressed: _openNotes,
-                icon: Icon(
-                  Icons.edit_note,
-                  size: 20,
-                  color: palette.text,
-                ),
+                icon: Icon(Icons.edit_note, size: 20, color: palette.text),
               ),
               IconButton(
                 tooltip: _ttsActiveTooltip,
@@ -2094,11 +2627,7 @@ class _ReaderScreenState extends State<ReaderScreen>
               IconButton(
                 tooltip: '阅读设置',
                 onPressed: _openSettings,
-                icon: Icon(
-                  Icons.text_fields,
-                  size: 20,
-                  color: palette.text,
-                ),
+                icon: Icon(Icons.text_fields, size: 20, color: palette.text),
               ),
             ],
           ),
@@ -2145,11 +2674,8 @@ class _ReaderScreenState extends State<ReaderScreen>
                     onPressed: _chapterIndex > 0
                         ? () => _goToChapter(_chapterIndex - 1)
                         : null,
-                    style: TextButton.styleFrom(
-                      foregroundColor: palette.text,
-                    ),
-                    child: const Text('上一章',
-                        style: TextStyle(fontSize: 12)),
+                    style: TextButton.styleFrom(foregroundColor: palette.text),
+                    child: const Text('上一章', style: TextStyle(fontSize: 12)),
                   ),
                   const SizedBox(width: 4),
                   Expanded(
@@ -2195,11 +2721,8 @@ class _ReaderScreenState extends State<ReaderScreen>
                     onPressed: _chapterIndex < book.totalChapters - 1
                         ? () => _goToChapter(_chapterIndex + 1)
                         : null,
-                    style: TextButton.styleFrom(
-                      foregroundColor: palette.text,
-                    ),
-                    child: const Text('下一章',
-                        style: TextStyle(fontSize: 12)),
+                    style: TextButton.styleFrom(foregroundColor: palette.text),
+                    child: const Text('下一章', style: TextStyle(fontSize: 12)),
                   ),
                 ],
               ),
@@ -2237,15 +2760,15 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   Widget _buildTtsBar(ReaderPalette palette) {
-    final active = _ttsReady &&
-        _tts.isAvailable.value &&
+    final active =
+        _ttsReady &&
+        (_tts.isAvailable.value || _tts.offlineReady) &&
         _tts.status.value != TtsStatus.idle;
     if (!active) return const SizedBox.shrink();
     final idx = _tts.currentIndex.value;
     final total = _tts.sentenceCount;
     final speaking = _tts.status.value == TtsStatus.speaking;
-    final rateText =
-        (_tts.rate / TtsService.normalRate).toStringAsFixed(1);
+    final rateText = (_tts.rate / TtsService.normalRate).toStringAsFixed(1);
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
@@ -2258,7 +2781,9 @@ class _ReaderScreenState extends State<ReaderScreen>
         children: [
           IconButton(
             tooltip: '上一句',
-            onPressed: idx > 0 ? () => unawaited(_tts.previousSentence()) : null,
+            onPressed: idx > 0
+                ? () => unawaited(_tts.previousSentence())
+                : null,
             icon: Icon(Icons.skip_previous, size: 20, color: palette.text),
           ),
           IconButton(
@@ -2275,8 +2800,11 @@ class _ReaderScreenState extends State<ReaderScreen>
           IconButton(
             tooltip: '停止',
             onPressed: _stopTts,
-            icon: Icon(Icons.stop_circle_outlined,
-                size: 22, color: palette.text),
+            icon: Icon(
+              Icons.stop_circle_outlined,
+              size: 22,
+              color: palette.text,
+            ),
           ),
           IconButton(
             tooltip: '下一句',
@@ -2284,6 +2812,11 @@ class _ReaderScreenState extends State<ReaderScreen>
                 ? () => unawaited(_tts.nextSentence())
                 : null,
             icon: Icon(Icons.skip_next, size: 20, color: palette.text),
+          ),
+          IconButton(
+            tooltip: '发音人',
+            onPressed: () => unawaited(_openVoicePicker()),
+            icon: Icon(Icons.record_voice_over, size: 20, color: palette.text),
           ),
           const SizedBox(width: 4),
           Expanded(
@@ -2310,8 +2843,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                     ),
                     Text(
                       '${rateText}x',
-                      style:
-                          TextStyle(fontSize: 10, color: palette.secondary),
+                      style: TextStyle(fontSize: 10, color: palette.secondary),
                     ),
                     const SizedBox(width: 6),
                   ],
@@ -2367,4 +2899,90 @@ class _PageData {
   const _PageData({required this.segments});
 
   final List<_PageSegment> segments;
+}
+
+/// 离线语音包下载 / 解压进度弹窗。
+class _OfflineVoiceDialog extends StatelessWidget {
+  const _OfflineVoiceDialog({required this.engine});
+
+  final OfflineTtsEngine engine;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('正在安装「${engine.voice.name}」'),
+      content: SizedBox(
+        width: 300,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ValueListenableBuilder<OfflineTtsPhase>(
+              valueListenable: engine.phase,
+              builder: (context, phase, _) {
+                final label = switch (phase) {
+                  OfflineTtsPhase.downloading =>
+                    '正在下载语音模型（${engine.voice.sizeLabel}）…',
+                  OfflineTtsPhase.extracting => '正在解压语音模型…',
+                  OfflineTtsPhase.ready => '安装完成',
+                  OfflineTtsPhase.error => '安装失败',
+                  _ => '准备中…',
+                };
+                return Text(label, style: const TextStyle(fontSize: 13));
+              },
+            ),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<double>(
+              valueListenable: engine.progress,
+              builder: (context, value, _) {
+                final progress = value.clamp(0.0, 1.0);
+                return Column(
+                  children: [
+                    LinearProgressIndicator(
+                      value: progress <= 0 ? null : progress,
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        '${(progress * 100).round()}%',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+            ValueListenableBuilder<String?>(
+              valueListenable: engine.error,
+              builder: (context, message, _) {
+                if (message == null || message.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    message,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            engine.cancelDownload();
+            Navigator.of(context).pop(false);
+          },
+          child: const Text('取消'),
+        ),
+      ],
+    );
+  }
 }

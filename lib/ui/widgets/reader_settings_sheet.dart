@@ -137,6 +137,42 @@ class _ReaderSettingsSheetState extends State<_ReaderSettingsSheet> {
                 _settings.layout.hint,
                 style: TextStyle(fontSize: 11, color: palette.secondary),
               ),
+              if (_settings.layout == ReaderLayout.page) ...[
+                const SizedBox(height: 14),
+                _Label('翻页效果', palette),
+                const SizedBox(height: 10),
+                Row(
+                  children: PageTurnEffect.values.map((effect) {
+                    final selected = _settings.pageTurn == effect;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 10),
+                      child: ChoiceChip(
+                        label: Text(effect.label),
+                        selected: selected,
+                        onSelected: (_) =>
+                            _update(_settings.copyWith(pageTurn: effect)),
+                        selectedColor: palette.accent.withValues(alpha: 0.16),
+                        backgroundColor: palette.background,
+                        side: BorderSide(
+                          color: selected ? palette.accent : palette.divider,
+                        ),
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          color: selected ? palette.accent : palette.secondary,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w400,
+                        ),
+                        showCheckmark: false,
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _settings.pageTurn.hint,
+                  style: TextStyle(fontSize: 11, color: palette.secondary),
+                ),
+              ],
               const SizedBox(height: 14),
               if (widget.showPreview) ...[
                 Container(

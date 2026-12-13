@@ -77,11 +77,7 @@ class LegadoBookOutline {
 /// 支持搜索 / 详情 / 目录 / 正文规则中的选择器与轻量 JSONPath，
 /// 不执行任何 JavaScript（`@js:` 规则会明确提示不支持）。
 class LegadoRuleSource {
-  LegadoRuleSource({
-    required this.id,
-    required this.name,
-    required this.raw,
-  });
+  LegadoRuleSource({required this.id, required this.name, required this.raw});
 
   final String id;
   final String name;
@@ -176,16 +172,18 @@ class LegadoRuleSource {
     }
   }
 
-  bool get usesJs =>
-      _allRuleStrings.any((value) => value.contains('@js:') || value.contains('<js>'));
+  bool get usesJs => _allRuleStrings.any(
+    (value) => value.contains('@js:') || value.contains('<js>'),
+  );
 
   bool _isJs(String? rule) =>
       rule != null && (rule.contains('@js:') || rule.contains('<js>'));
 
   static const String _jsMessage = '该书源包含 JavaScript 规则，当前版本仅支持非 JS 书源';
 
-  static final RegExp _unsupportedTemplate =
-      RegExp(r'\{\{(?!key\}\}|page\}\})');
+  static final RegExp _unsupportedTemplate = RegExp(
+    r'\{\{(?!key\}\}|page\}\})',
+  );
 
   /// 单条规则的兼容性检查：JS / XPath / 未支持的模板变量。
   String? _ruleIssue(String? rule) {
@@ -314,7 +312,8 @@ class LegadoEngine {
     final detailDoc = html_parser.parse(detailText);
     final detailRoot = _rootOf(detailDoc);
 
-    final title = _evalString(source.infoName, detailRoot) ??
+    final title =
+        _evalString(source.infoName, detailRoot) ??
         (fallbackTitle?.trim().isNotEmpty == true ? fallbackTitle! : '网络书籍');
     final author = _evalString(source.infoAuthor, detailRoot) ?? '未知作者';
 
@@ -335,7 +334,7 @@ class LegadoEngine {
     for (final element in chapterElements) {
       final chapterTitle =
           _evalString(source.tocChapterName, element) ??
-              '第 ${refs.length + 1} 章';
+          '第 ${refs.length + 1} 章';
       final chapterHref = _evalString(source.tocChapterUrl, element);
       if (chapterHref == null) continue;
       final url = _absolute(chapterHref, base: tocUrl);
@@ -346,6 +345,59 @@ class LegadoEngine {
       throw const FormatException('目录中的章节链接为空，无法抓取正文');
     }
     return LegadoBookOutline(title: title, author: author, chapters: refs);
+  }
+
+  /// 从详情页解析封面地址：优先 og:image，其次常见封面图片。
+  Future<String?> fetchCoverUrl(
+    LegadoRuleSource source,
+    String detailUrl,
+  ) async {
+    try {
+      final text = await _getText(
+        detailUrl,
+        source.charset,
+        headers: source.headers,
+      );
+      final doc = html_parser.parse(text);
+      for (final meta in doc.querySelectorAll('meta')) {
+        final key =
+            meta.attributes['property'] ?? meta.attributes['name'] ?? '';
+        if (key.toLowerCase() != 'og:image') continue;
+        final url = _absolute(
+          meta.attributes['content'] ?? '',
+          base: detailUrl,
+        );
+        if (url != null) return url;
+      }
+      for (final img in doc.querySelectorAll('img')) {
+        final raw =
+            img.attributes['src'] ??
+            img.attributes['data-src'] ??
+            img.attributes['data-original'] ??
+            '';
+        final url = _absolute(raw, base: detailUrl);
+        if (url == null) continue;
+        final lower = url.toLowerCase();
+        if (lower.contains('logo') ||
+            lower.contains('zanwu') ||
+            lower.contains('noimage') ||
+            lower.contains('default')) {
+          continue;
+        }
+        if (!(lower.endsWith('.jpg') ||
+            lower.endsWith('.jpeg') ||
+            lower.endsWith('.png') ||
+            lower.endsWith('.webp'))) {
+          continue;
+        }
+        if (lower.contains('/image/') || lower.contains('cover')) {
+          return url;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 按章抓取正文，供阅读器懒加载使用。
@@ -384,9 +436,7 @@ class LegadoEngine {
         if (content.trim().isEmpty) {
           content = '（本章正文抓取失败，可稍后重试或更换书源）';
         }
-        chapters.add(
-          ChapterDraft(title: batch[i].title, content: content),
-        );
+        chapters.add(ChapterDraft(title: batch[i].title, content: content));
       }
       onProgress?.call(end / refs.length);
     }
@@ -404,11 +454,7 @@ class LegadoEngine {
     String url,
   ) async {
     try {
-      final text = await _getText(
-        url,
-        source.charset,
-        headers: source.headers,
-      );
+      final text = await _getText(url, source.charset, headers: source.headers);
       final doc = html_parser.parse(text);
       final root = _rootOf(doc);
       final content = _evalContent(source.contentRule, root);
@@ -421,10 +467,7 @@ class LegadoEngine {
 
   // ==================== 请求 ====================
 
-  _LegadoRequest _buildSearchRequest(
-    LegadoRuleSource source,
-    String keyword,
-  ) {
+  _LegadoRequest _buildSearchRequest(LegadoRuleSource source, String keyword) {
     var rawUrl = source.searchUrl!;
     final options = <String, dynamic>{};
     final commaIndex = rawUrl.indexOf(',{');
@@ -497,14 +540,16 @@ class LegadoEngine {
     String charset, {
     Map<String, String>? headers,
   }) async {
-    final response = await _client.get(
-      Uri.parse(url),
-      headers: {
-        'User-Agent': _userAgent,
-        'Accept': 'text/html,application/json;q=0.9,*/*;q=0.8',
-        ...?headers,
-      },
-    ).timeout(timeout);
+    final response = await _client
+        .get(
+          Uri.parse(url),
+          headers: {
+            'User-Agent': _userAgent,
+            'Accept': 'text/html,application/json;q=0.9,*/*;q=0.8',
+            ...?headers,
+          },
+        )
+        .timeout(timeout);
     _ensureStatus(response);
     return _decodeBody(response.bodyBytes, charset);
   }
@@ -544,7 +589,8 @@ class LegadoEngine {
       if (bookListRule.trim().startsWith(r'$')) {
         final decoded = jsonDecode(body);
         for (final entry in _jsonPath(decoded, bookListRule)) {
-          final title = _jsonString(source.searchName, entry) ??
+          final title =
+              _jsonString(source.searchName, entry) ??
               _jsonString(source.searchBookList, entry);
           if (title == null || !isPlausibleBookTitle(title)) continue;
           items.add(
@@ -700,11 +746,7 @@ class LegadoEngine {
     return value?.replaceAll('&nbsp;', ' ').trim();
   }
 
-  String? _eval(
-    String? rule,
-    dom.Element root, {
-    bool preferHtml = false,
-  }) {
+  String? _eval(String? rule, dom.Element root, {bool preferHtml = false}) {
     if (rule == null || rule.trim().isEmpty) return null;
     var value = rule.trim();
     String? regexPattern;
@@ -791,8 +833,10 @@ class LegadoEngine {
     );
     text = text.replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n');
     text = text.replaceAll(
-      RegExp(r'</(p|div|h[1-6]|li|tr|section|article|blockquote)>',
-          caseSensitive: false),
+      RegExp(
+        r'</(p|div|h[1-6]|li|tr|section|article|blockquote)>',
+        caseSensitive: false,
+      ),
       '\n',
     );
     text = text.replaceAll(RegExp(r'<[^>]+>'), ' ');
@@ -864,9 +908,7 @@ class LegadoEngine {
           }
         }
         if (fixedIndex != null) {
-          if (child is List &&
-              fixedIndex >= 0 &&
-              fixedIndex < child.length) {
+          if (child is List && fixedIndex >= 0 && fixedIndex < child.length) {
             next.add(child[fixedIndex]);
           }
           continue;

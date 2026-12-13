@@ -96,10 +96,7 @@ class SearchResultItem {
     return input
         .toLowerCase()
         .replaceAll(RegExp(r'\s+'), '')
-        .replaceAll(
-          RegExp(r'[^\p{L}\p{N}]+', unicode: true),
-          '',
-        );
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
   }
 }
 
@@ -125,4 +122,49 @@ List<SearchResultItem> dedupAndMergeSearchResults(
     map[key] = existing == null ? item : existing.merge(item);
   }
   return map.values.toList();
+}
+
+/// 按与搜索关键词的匹配程度排序，纯函数，便于单元测试。
+///
+/// 排序优先级：
+/// 1. 书名与关键词完全一致；
+/// 2. 书名以关键词开头；
+/// 3. 书名包含关键词；
+/// 4. 作者匹配关键词；
+/// 5. 其余结果。
+///
+/// 同一档内优先展示可直接加入书架的条目（有正文 > 有详情地址 > 仅元数据），
+/// 最后按原始顺序稳定排列。
+List<SearchResultItem> orderSearchResultsByRelevance(
+  List<SearchResultItem> items,
+  String keyword,
+) {
+  final normalizedKeyword = SearchResultItem._norm(keyword);
+  int matchRank(SearchResultItem item) {
+    if (normalizedKeyword.isEmpty) return 4;
+    final title = SearchResultItem._norm(item.title);
+    if (title == normalizedKeyword) return 0;
+    if (title.startsWith(normalizedKeyword)) return 1;
+    if (title.contains(normalizedKeyword)) return 2;
+    final author = SearchResultItem._norm(item.author);
+    if (author.isNotEmpty && author.contains(normalizedKeyword)) return 3;
+    return 4;
+  }
+
+  int usabilityRank(SearchResultItem item) {
+    if (item.hasContent) return 0;
+    if (item.detailUrl != null && item.detailUrl!.isNotEmpty) return 1;
+    return 2;
+  }
+
+  final indexed = items.asMap().entries.toList()
+    ..sort((a, b) {
+      final byMatch = matchRank(a.value).compareTo(matchRank(b.value));
+      if (byMatch != 0) return byMatch;
+      final byUsability = usabilityRank(a.value)
+          .compareTo(usabilityRank(b.value));
+      if (byUsability != 0) return byUsability;
+      return a.key.compareTo(b.key);
+    });
+  return indexed.map((entry) => entry.value).toList();
 }

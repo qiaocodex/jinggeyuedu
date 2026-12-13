@@ -27,10 +27,15 @@ BookSource _httpSource({
 }
 
 void main() {
+  test('默认书源只保留内置笔趣阁365', () {
+    final sources = buildDefaultSources();
+    expect(sources.length, 1);
+    expect(sources.first.name, contains('笔趣阁365'));
+  });
+
   group('内置示例源搜索（TR-4.1）', () {
     final service = BookSourceService();
-    final builtin = buildDefaultSources()
-        .firstWhere((s) => s.type == BookSourceType.local);
+    final builtin = buildSampleSource();
 
     test('匹配关键词返回非空且 hasContent=true', () async {
       final result = await service.search(builtin, '静阁');
@@ -57,7 +62,8 @@ void main() {
     );
 
     test('Open Library JSON 解析字段', () {
-      const body = '{"docs":['
+      const body =
+          '{"docs":['
           '{"title":"三体","author_name":["刘慈欣"],"first_publish_year":2008,"cover_i":123},'
           '{"title":"无封面书","author_name":["佚名"]}'
           ']}';
@@ -72,8 +78,7 @@ void main() {
     });
 
     test('通用 JSON 按常见字段推断', () {
-      const body =
-          '{"data":[{"name":"沙丘","author":"弗兰克","intro":"科幻经典"}]}';
+      const body = '{"data":[{"name":"沙丘","author":"弗兰克","intro":"科幻经典"}]}';
       final items = parseGenericJson(body, source);
       expect(items.length, 1);
       expect(items.first.title, '沙丘');
@@ -82,7 +87,8 @@ void main() {
     });
 
     test('过滤 JSON 字符串与模板占位符等无效标题', () {
-      const body = '{"data":['
+      const body =
+          '{"data":['
           '{"name":"{\\"code\\":200,\\"data\\":[]}","author":"x"},'
           '{"name":"{{book.book_name}}","author":"y"},'
           '{"name":"斗破苍穹","author":"天蚕土豆"}'
@@ -149,6 +155,75 @@ void main() {
       final merged = dedupAndMergeSearchResults([a, b]);
       expect(merged.length, 1);
       expect(merged.first.sourceNames.length, 2);
+    });
+  });
+
+  group('搜索结果相关性排序', () {
+    test('书名完全匹配排在最前，其余按包含/作者/无关降序', () {
+      const unrelated = SearchResultItem(
+        title: '完全无关的书',
+        author: '某作者',
+        sourceIds: ['s0'],
+        sourceNames: ['源零'],
+        hasContent: true,
+      );
+      const contains = SearchResultItem(
+        title: '读三体有感',
+        author: '某作者',
+        sourceIds: ['s1'],
+        sourceNames: ['源一'],
+      );
+      const exact = SearchResultItem(
+        title: '三体',
+        author: '刘慈欣',
+        sourceIds: ['s2'],
+        sourceNames: ['源二'],
+      );
+      const prefix = SearchResultItem(
+        title: '三体全集',
+        author: '刘慈欣',
+        sourceIds: ['s3'],
+        sourceNames: ['源三'],
+      );
+      const byAuthor = SearchResultItem(
+        title: '球状闪电',
+        author: '三体',
+        sourceIds: ['s4'],
+        sourceNames: ['源四'],
+      );
+      final ordered = orderSearchResultsByRelevance([
+        unrelated,
+        contains,
+        exact,
+        prefix,
+        byAuthor,
+      ], '三体');
+      expect(ordered.map((e) => e.title).toList(), [
+        '三体',
+        '三体全集',
+        '读三体有感',
+        '球状闪电',
+        '完全无关的书',
+      ]);
+    });
+
+    test('同档内可直接加入书架的条目优先，且保持稳定', () {
+      const meta = SearchResultItem(
+        title: '三体',
+        author: '甲',
+        sourceIds: ['s1'],
+        sourceNames: ['源一'],
+      );
+      const withDetail = SearchResultItem(
+        title: '三体',
+        author: '乙',
+        sourceIds: ['s2'],
+        sourceNames: ['源二'],
+        detailUrl: 'https://example.com/book/1',
+      );
+      final ordered = orderSearchResultsByRelevance([meta, withDetail], '三体');
+      expect(ordered.first.author, '乙');
+      expect(ordered.last.author, '甲');
     });
   });
 
@@ -245,16 +320,13 @@ void main() {
       await Hive.close();
     });
 
-    test('仅启用内置源时返回非空且无错误', () async {
+    test('禁用全部书源时不发起搜索，返回空结果', () async {
       for (final s in List<BookSource>.from(state.sources)) {
-        if (s.type != BookSourceType.local) {
-          await state.toggleSource(s.id, false);
-        }
+        await state.toggleSource(s.id, false);
       }
       final result = await state.aggregatedSearch('静阁');
-      expect(result.items, isNotEmpty);
+      expect(result.items, isEmpty);
       expect(result.sourceErrors, isEmpty);
-      expect(result.items.first.hasContent, isTrue);
     });
 
     test('失败源不阻塞，错误进入 sourceErrors，不抛异常', () async {

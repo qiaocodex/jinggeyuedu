@@ -43,6 +43,7 @@ WebDAV 云盘 ─────┼─→ 解析（编码识别 / nav·ncx 目录 /
 - 选词高亮（4 色）、高亮笔记、按章节查看笔记并跳回原文。
 - 本地词典查词、在线翻译（失败自动降级）、生词本。
 - TTS 语音朗读：按句朗读、播放 / 暂停 / 继续、上一句 / 下一句、语速调节、当前句高亮跟随。
+- 内置离线语音包：系统没有中文语音时，可下载约 30MB 的离线模型（sherpa-onnx VITS），之后断网也能朗读，不再依赖手机系统语音。
 
 ### 发现与数据
 
@@ -154,7 +155,7 @@ test/                          # 单元测试
 
 ## 版本与更新
 
-当前版本 **v1.3.11**，完整版本记录见 [CHANGELOG.md](CHANGELOG.md)，历史阶段包见 [Releases](https://github.com/qiaocodex/jinggeyuedu/releases)。
+当前版本 **v1.5.1**（修复内置书源无法搜索、朗读无缝衔接、多发音人、搜索封面），完整版本记录见 [CHANGELOG.md](CHANGELOG.md)，历史阶段包见 [Releases](https://github.com/qiaocodex/jinggeyuedu/releases)。
 
 ## License
 

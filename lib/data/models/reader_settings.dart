@@ -55,13 +55,30 @@ enum ReaderLayout {
 
   String get label => this == ReaderLayout.page ? '翻页' : '滚动';
 
-  String get hint =>
-      this == ReaderLayout.page ? '左右翻页，点击两侧翻页' : '上下连续滚动';
+  String get hint => this == ReaderLayout.page ? '左右翻页，点击两侧翻页' : '上下连续滚动';
 
   static ReaderLayout fromName(String? name) {
     return ReaderLayout.values.firstWhere(
       (value) => value.name == name,
       orElse: () => ReaderLayout.page,
+    );
+  }
+}
+
+/// 翻页动画效果。
+enum PageTurnEffect {
+  slide,
+  simulation;
+
+  String get label => this == PageTurnEffect.slide ? '平移' : '仿真';
+
+  String get hint =>
+      this == PageTurnEffect.slide ? '页面整体左右平移' : '书页绕书脊翻转，带光影效果';
+
+  static PageTurnEffect fromName(String? name) {
+    return PageTurnEffect.values.firstWhere(
+      (value) => value.name == name,
+      orElse: () => PageTurnEffect.slide,
     );
   }
 }
@@ -75,6 +92,7 @@ class ReaderSettings {
     required this.indentFirstLine,
     required this.updatedAt,
     this.layout = ReaderLayout.page,
+    this.pageTurn = PageTurnEffect.slide,
   });
 
   final double fontSize;
@@ -84,6 +102,7 @@ class ReaderSettings {
   final bool indentFirstLine;
   final DateTime updatedAt;
   final ReaderLayout layout;
+  final PageTurnEffect pageTurn;
 
   factory ReaderSettings.defaults() {
     return ReaderSettings(
@@ -93,6 +112,7 @@ class ReaderSettings {
       font: ReaderFont.system,
       indentFirstLine: true,
       layout: ReaderLayout.page,
+      pageTurn: PageTurnEffect.slide,
       updatedAt: DateTime.now(),
     );
   }
@@ -104,6 +124,7 @@ class ReaderSettings {
     ReaderFont? font,
     bool? indentFirstLine,
     ReaderLayout? layout,
+    PageTurnEffect? pageTurn,
     DateTime? updatedAt,
   }) {
     return ReaderSettings(
@@ -113,6 +134,7 @@ class ReaderSettings {
       font: font ?? this.font,
       indentFirstLine: indentFirstLine ?? this.indentFirstLine,
       layout: layout ?? this.layout,
+      pageTurn: pageTurn ?? this.pageTurn,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
@@ -125,6 +147,7 @@ class ReaderSettings {
       'font': font.name,
       'indentFirstLine': indentFirstLine,
       'layout': layout.name,
+      'pageTurn': pageTurn.name,
       'updatedAt': updatedAt.toIso8601String(),
     };
   }
@@ -137,6 +160,7 @@ class ReaderSettings {
       font: ReaderFont.fromName(json['font'] as String?),
       indentFirstLine: json['indentFirstLine'] as bool? ?? true,
       layout: ReaderLayout.fromName(json['layout'] as String?),
+      pageTurn: PageTurnEffect.fromName(json['pageTurn'] as String?),
       updatedAt: _date(json['updatedAt']),
     );
   }
